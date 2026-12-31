@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { CostEntry, costFieldText, holdingCost, investmentCost } from '@/lib/investmentCost';
 import { Investment } from '@/lib/apiClient';
 import { X, Save } from 'lucide-react';
 
@@ -13,71 +14,42 @@ interface EditInvestmentModalProps {
 
 export function EditInvestmentModal({ investment, isOpen, onClose, onSave }: EditInvestmentModalProps) {
     const [holdings, setHoldings] = useState(investment.holdings.toString());
-    const [avgPrice, setAvgPrice] = useState(investment.average_buy_price.toString());
-    const [amountSpent, setAmountSpent] = useState(investment.amount_spent.toString());
+    const [entry, setEntry] = useState<CostEntry>({ kind: 'amount_spent', text: holdingCost(investment).toString() });
     const [isSaving, setIsSaving] = useState(false);
+    const [error, setError] = useState('');
 
-    // Reset form state when investment prop changes
-    useEffect(() => {
-        setHoldings(investment.holdings.toString());
-        setAvgPrice(investment.average_buy_price.toString());
-        setAmountSpent(investment.amount_spent.toString());
-    }, [investment.id, investment.holdings, investment.average_buy_price, investment.amount_spent]);
-
-    // Auto-calculate amount spent when holdings or avg price changes
-    const handleHoldingsChange = (value: string) => {
-        setHoldings(value);
-        const h = parseFloat(value);
-        const p = parseFloat(avgPrice);
-        if (!isNaN(h) && !isNaN(p) && h > 0 && p > 0) {
-            setAmountSpent((h * p).toFixed(2));
-        }
-    };
-
-    const handleAvgPriceChange = (value: string) => {
-        setAvgPrice(value);
-        const h = parseFloat(holdings);
-        const p = parseFloat(value);
-        if (!isNaN(h) && !isNaN(p) && h > 0 && p > 0) {
-            setAmountSpent((h * p).toFixed(2));
-        }
-    };
-
-    // Auto-calculate avg price when amount spent changes (with holdings fixed)
-    const handleAmountSpentChange = (value: string) => {
-        setAmountSpent(value);
-        const h = parseFloat(holdings);
-        const spent = parseFloat(value);
-        if (!isNaN(h) && !isNaN(spent) && h > 0 && spent > 0) {
-            setAvgPrice((spent / h).toFixed(4));
-        }
-    };
+    // Keep the last manually entered price or total authoritative, even if
+    // quantity is pasted last. Display rounding never changes the saved cost.
+    const cost = investmentCost(holdings, entry.text, entry.kind);
 
     if (!isOpen) return null;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isSaving) return;
+        if (!cost) {
+            setError('Enter positive shares and either an average price or a total paid.');
+            return;
+        }
+        setError('');
+        setIsSaving(true);
         try {
-            setIsSaving(true);
-            await onSave(investment.id, {
-                holdings: parseFloat(holdings),
-                average_buy_price: parseFloat(avgPrice),
-                amount_spent: parseFloat(amountSpent)
+            await onSave(investment.id, investment.current_price > 0 ? cost : {
+                ...cost, current_price: cost.average_buy_price,
             });
-            onClose();
-        } catch (error) {
-            console.error("Failed to update investment", error);
+        } catch {
+            setError('Couldn’t save the holding. Your changes are still here.');
         } finally {
             setIsSaving(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-            <div className="bg-[#0B101B] border border-slate-800 rounded-2xl p-6 w-full max-w-md shadow-2xl">
+        <div role="dialog" aria-modal="true" aria-label="Edit investment" className="fixed inset-0 z-50 overflow-y-auto flex items-start justify-center py-6 px-3 bg-black/50 backdrop-blur-sm">
+            <div className="bg-[#0B101B] border border-slate-800 rounded-2xl p-6 w-full my-auto max-w-md shadow-2xl">
                 <div className="flex justify-between items-center mb-6">
                     <h2 className="text-xl font-bold text-white">Edit Investment</h2>
-                    <button onClick={onClose} className="text-slate-400 hover:text-white transition-colors">
+                    <button disabled={isSaving} onClick={onClose} className="text-slate-400 hover:text-white transition-colors">
                         <X className="w-5 h-5" />
                     </button>
                 </div>
@@ -96,10 +68,11 @@ export function EditInvestmentModal({ investment, isOpen, onClose, onSave }: Edi
                     <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">Holdings (Shares)</label>
                         <input
-                            type="number"
-                            step="any"
+                            type="text"
+                            inputMode="decimal"
+                            disabled={isSaving}
                             value={holdings}
-                            onChange={(e) => handleHoldingsChange(e.target.value)}
+                            onChange={(e) => setHoldings(e.target.value)}
                             className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500 transition-colors"
                         />
                     </div>
@@ -107,10 +80,11 @@ export function EditInvestmentModal({ investment, isOpen, onClose, onSave }: Edi
                     <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">Average Buy Price (£)</label>
                         <input
-                            type="number"
-                            step="any"
-                            value={avgPrice}
-                            onChange={(e) => handleAvgPriceChange(e.target.value)}
+                            type="text"
+                            inputMode="decimal"
+                            disabled={isSaving}
+                            value={costFieldText(entry, 'avg_price', cost)}
+                            onChange={(e) => setEntry({ kind: 'avg_price', text: e.target.value })}
                             className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500 transition-colors"
                         />
                     </div>
@@ -118,21 +92,23 @@ export function EditInvestmentModal({ investment, isOpen, onClose, onSave }: Edi
                     <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">Total Amount Spent (£)</label>
                         <input
-                            type="number"
-                            step="any"
-                            value={amountSpent}
-                            onChange={(e) => handleAmountSpentChange(e.target.value)}
+                            type="text"
+                            inputMode="decimal"
+                            disabled={isSaving}
+                            value={costFieldText(entry, 'amount_spent', cost)}
+                            onChange={(e) => setEntry({ kind: 'amount_spent', text: e.target.value })}
                             className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500 transition-colors"
                         />
                         <p className="text-xs text-slate-500 mt-1">
-                            Auto-calculated: Amount = Holdings × Avg Price
+                            Enter total shares and either the average price (£ or p) or total paid (£).
                         </p>
                     </div>
 
+                    {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
                     <div className="flex gap-3 mt-8">
                         <button
                             type="button"
-                            onClick={onClose}
+                            disabled={isSaving} onClick={onClose}
                             className="flex-1 px-4 py-2 bg-slate-800 text-white rounded-lg hover:bg-slate-700 font-medium transition-colors"
                         >
                             Cancel

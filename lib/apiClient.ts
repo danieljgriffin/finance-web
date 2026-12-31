@@ -7,13 +7,6 @@ const API_BASE_URL = isServer
     ? (process.env.FINANCE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, "")
     : '/api/proxy';
 
-// Logging config for debug
-if (isServer) {
-    console.log(`[ApiClient-Server] Base: ${API_BASE_URL}`);
-} else {
-    // console.log(`[ApiClient-Client] Base: ${API_BASE_URL}`);
-}
-
 // Types matching schemas.py
 export interface Investment {
     id: number;
@@ -34,12 +27,14 @@ export interface PlatformCash {
 }
 
 export interface PortfolioPerformancePeriod {
-    amount: number;
-    percent: number;
-    contributions: number;
-    withdrawals: number;
-    start_value: number;
-    current_value: number;
+    status?: 'available' | 'estimated' | 'unavailable';
+    reasons?: string[];
+    amount: number | null;
+    percent: number | null;
+    contributions: number | null;
+    withdrawals: number | null;
+    start_value: number | null;
+    current_value: number | null;
 }
 
 export interface PortfolioPerformanceSummary {
@@ -51,14 +46,17 @@ export interface NetWorthDashboardSummary {
     total_networth: number;
     platform_breakdown: Record<string, number>;
     mom_change: number;
-    mom_change_percent: number;
+    mom_change_percent: number | null;
     ytd_change: number;
-    ytd_change_percent: number;
+    ytd_change_percent: number | null;
+    sync_warning?: string | null;
+    month_change_available?: boolean;
+    year_change_available?: boolean;
     platforms: {
         platform: string;
         value: number;
         month_change_amount: number;
-        month_change_percent: number;
+        month_change_percent: number | null;
     }[];
     portfolio_performance?: PortfolioPerformanceSummary;
 }
@@ -199,18 +197,6 @@ class ApiClient {
             if (serverToken) {
                 headers['Authorization'] = `Bearer ${serverToken}`;
             }
-        } else {
-            // Client Side: The proxy handle auth injection. 
-            // If we had separate user-auth (e.g. login), we would attach that token here.
-            // For now, the app uses the system-wide PERSONAL_API_TOKEN.
-            const token = localStorage.getItem('access_token');
-            if (token) {
-                // Forward user token if it exists (Proxy might need to handle double auth? 
-                // Or we rely on Proxy to ONLY add system token if missing?)
-                // Current requirement: Proxy injects PERSONAL_API_TOKEN.
-                // We leave this here for future-proofing but it likely won't be used now.
-                headers['Authorization'] = `Bearer ${token}`;
-            }
         }
         return headers;
     }
@@ -227,18 +213,13 @@ class ApiClient {
             },
         };
 
-        try {
-            const response = await fetch(url, config);
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error(`API Error (${response.status} ${url}):`, errorText);
-                throw new Error(`API Error: ${response.status} ${response.statusText} - ${errorText.substring(0, 100)}`);
-            }
-            return response.json();
-        } catch (error) {
-            console.error("Network Request Failed:", error);
-            throw error;
+        const response = await fetch(url, config);
+        if (!response.ok) {
+            if (response.status === 401 && !isServer) window.location.replace('/sign-in');
+            // Keep backend details and financial payloads out of console logs.
+            throw new Error(`API Error: ${response.status} ${response.statusText}`);
         }
+        return response.status === 204 ? undefined as T : response.json();
     }
 
     // Generic accessible fetch
@@ -386,7 +367,7 @@ class ApiClient {
         });
     }
 
-    async recordPlannedPurchase(purchase: { platform: string; symbol: string; holdings: number; amount_spent: number }) {
+    async recordPlannedPurchase(purchase: { entry_key: string; platform: string; symbol: string; holdings: number; amount_spent: number }) {
         return this.request<Investment>('/finance-plan/purchase', {
             method: 'POST',
             body: JSON.stringify(purchase),

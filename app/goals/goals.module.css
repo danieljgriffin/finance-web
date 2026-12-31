@@ -1,0 +1,45 @@
+.goals { max-width:1070px; margin:auto; color:#f2f7ff; }
+.goals button { cursor:pointer; }
+.goals button:disabled { opacity:.6; cursor:wait; }
+.header, .figures, .actions, .footer, .cta, .figures span {
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+}
+.header, .figures { justify-content:space-between; }
+.goals > .header { margin-bottom:24px; }
+.header h1 { font-size:clamp(24px,3vw,32px); font-weight:600; letter-spacing:-.04em; }
+.header h2, .subtitle { font-size:19px; font-weight:570; letter-spacing:-.028em; }
+.subtitle { margin:24px 0 14px; }
+.cta {
+    background:#62a3ff; color:#081321; font-size:14px; font-weight:600;
+    padding:11px 17px; border-radius:25px;
+}
+.cta:hover { background:#a0dfff; }
+.tabs { display:flex; gap:18px; color:#a5b8ce; border-bottom:1px solid #b8d3ff22; margin:25px 0 18px; }
+.tabs button { padding:8px 0 10px; font-size:14px; font-weight:500; border-bottom:2px solid transparent; }
+.tabs button[aria-pressed="true"] { color:#f2f7ff; border-bottom-color:#62a3ff; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:15px; }
+.row, .modal {
+    padding:clamp(18px,3vw,27px); background:#102137; border:1px solid #b8d3ff22;
+    border-radius:20px; color:#f2f7ff;
+}
+.row[data-focus="true"] { background:linear-gradient(140deg,#152e4b,#102137); }
+.focus { color:#a0dfff; font-size:11px; font-weight:600; letter-spacing:.11em; text-transform:uppercase; }
+.header h3 { font-size:18px; font-weight:550; letter-spacing:-.028em; }
+.header p { font-size:13px; color:#a5b8ce; margin-top:3px; }
+.actions { gap:3px; }
+.actions button { padding:8px; border-radius:9px; color:#a5b8ce; }
+.actions button:hover { color:#a0dfff; background:#62a3ff18; }
+.actions button:last-child:hover { color:#ff958e; }
+.figures { margin:20px 0 11px; align-items:baseline; }
+.figures b { font-size:24px; font-weight:570; line-height:1.1; letter-spacing:-.033em; }
+.figures span { font-size:14px; color:#a0dfff; font-weight:500; gap:6px; }
+.modal { width:min(92vw,425px); max-height:90dvh; margin:auto; }
+.modal::backdrop { background:#020914b0; backdrop-filter:blur(5px); }
+.modal label { display:block; color:#b6c8dd; font-size:13px; margin-top:16px; }
+.modal input,.modal select {
+    display:block; padding:10px 12px; background:#081321;
+    border:1px solid #b8d3ff22; border-radius:10px; color:#f2f7ff;
+    margin-top:4px; width:100%; font-size:16px;
+}
+.footer { justify-content:flex-end; gap:18px; margin-top:22px; font-size:14px; }
+@media (pointer:coarse) { .actions button { padding:13px; } }

@@ -1,5 +1,7 @@
 'use client';
 
+import { reportingDate } from '@/lib/portfolioMetrics';
+
 import { FormEvent, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowRightLeft, Info, LoaderCircle, Plus, X } from 'lucide-react';
 import { CreateCashflowMovement, CreateTrackerEntry } from '@/lib/apiClient';
@@ -13,14 +15,6 @@ interface RecordActivityModalProps {
     onClose: () => void;
     onSaveEntry: (entry: CreateTrackerEntry) => Promise<void>;
     onSaveMovement: (movement: CreateCashflowMovement) => Promise<void>;
-}
-
-function getLocalDateValue() {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
 }
 
 function createEntryKey(prefix: string) {
@@ -37,7 +31,7 @@ export function RecordActivityModal({
     onSaveEntry,
     onSaveMovement,
 }: RecordActivityModalProps) {
-    const today = getLocalDateValue();
+    const today = reportingDate();
     const [mode, setMode] = useState<ActivityMode>('income_investment');
     const [incomeAmount, setIncomeAmount] = useState('');
     const [incomeDate, setIncomeDate] = useState(today);
@@ -249,7 +243,7 @@ export function RecordActivityModal({
 
                             <div className="flex gap-3 rounded-xl border border-emerald-500/15 bg-emerald-500/5 p-3 text-xs leading-relaxed text-slate-400">
                                 <Info className="mt-0.5 h-4 w-4 flex-none text-emerald-400" />
-                                <p>Use the real dates. Income on 20 September and an investment on 26 September are stored separately, grouped into September, and added to the 2026 totals automatically.</p>
+                                <p>Use the actual dates. Pay and deposits can be recorded on different days and count toward their own month and year.</p>
                             </div>
                         </>
                     ) : (

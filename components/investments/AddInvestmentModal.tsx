@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback, Fragment } from 'react';
+import { CostEntry, CostInput, costFieldText, holdingCost, investmentCost } from '@/lib/investmentCost';
 import { Dialog, Transition } from '@headlessui/react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
@@ -25,7 +26,7 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
     const [view, setView] = useState<ViewState>('selection');
     const [isLoading, setIsLoading] = useState(false);
     const submitLock = useRef(false);
-    const [plannedPurchase, setPlannedPurchase] = useState<PlanChoice | null>(null);
+    const [plannedPurchase, setPlannedPurchase] = useState<(PlanChoice & { entryKey: string }) | null>(null);
     const [purchaseError, setPurchaseError] = useState('');
     const plan = useQuery({
         queryKey: ['financePlan'],
@@ -44,9 +45,11 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
     const [newPlatformName, setNewPlatformName] = useState('');
     const [name, setName] = useState('');
     const [holdings, setHoldings] = useState('');
-    const [inputType, setInputType] = useState<'amount_spent' | 'avg_price'>('amount_spent');
-    const [amount, setAmount] = useState('');
+    const [inputType, setInputType] = useState<CostInput>('amount_spent');
+    const [entry, setEntry] = useState<CostEntry>({ kind: 'amount_spent', text: '' });
     const [symbol, setSymbol] = useState('');
+    const cost = investmentCost(holdings, entry.text, entry.kind);
+    const amount = costFieldText(entry, inputType, cost);
 
     // Investment search/dropdown state
     const [investmentSearch, setInvestmentSearch] = useState('');
@@ -215,9 +218,9 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
         const existing = platformsData?.find((account) => account.name === choice.platform)?.investments
             .find((investment) => investment.symbol?.toUpperCase() === choice.instrument.symbol.toUpperCase());
         setSelectedExistingInvestment(existing ?? null);
-        setPlannedPurchase(choice);
+        setPlannedPurchase({ ...choice, entryKey: crypto.randomUUID() });
         setHoldings('');
-        setAmount('');
+        setEntry({ kind: 'amount_spent', text: '' });
         setInputType('amount_spent');
         setPurchaseError('');
         setView('manual');
@@ -231,51 +234,43 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
         setIsLoading(true);
 
         try {
-            const finalPlatform = plannedPurchase?.platform ?? (isNewPlatform ? newPlatformName : platform);
-            if (!finalPlatform) return;
-
-            let amountSpent = 0;
-            let avgPrice = 0;
-            const quantity = parseFloat(holdings);
-            const amt = parseFloat(amount);
-
-            if (inputType === 'amount_spent') {
-                amountSpent = amt;
-                avgPrice = quantity > 0 ? amt / quantity : 0;
-            } else {
-                avgPrice = amt;
-                amountSpent = quantity * amt;
+            const finalPlatform = (plannedPurchase?.platform ?? (isNewPlatform ? newPlatformName : platform)).trim();
+            if (!finalPlatform || !cost) {
+                setPurchaseError('Choose a platform and enter positive units and either an average price or total paid.');
+                return;
             }
 
-            const investmentName = selectedExistingInvestment ? selectedExistingInvestment.name : name;
-
             if (plannedPurchase) {
-                if (!Number.isFinite(quantity) || !Number.isFinite(amountSpent) || quantity <= 0 || amountSpent <= 0) {
-                    setPurchaseError('Enter the units received and the amount you paid.');
-                    return;
-                }
                 await api.recordPlannedPurchase({
+                    entry_key: plannedPurchase.entryKey,
                     platform: finalPlatform,
                     symbol: plannedPurchase.instrument.symbol,
-                    holdings: quantity,
-                    amount_spent: amountSpent,
+                    holdings: cost.holdings,
+                    amount_spent: cost.amount_spent,
                 });
-            } else await api.addInvestment({
-                platform: finalPlatform,
-                name: investmentName,
-                holdings: quantity,
-                amount_spent: amountSpent,
-                average_buy_price: avgPrice,
-                symbol: symbol || undefined,
-                current_price: 0
-            });
+            } else {
+                const investmentName = (selectedExistingInvestment?.name ?? name).trim();
+                if (!investmentName) {
+                    setPurchaseError('Choose or name the investment.');
+                    return;
+                }
+                await api.addInvestment({
+                    platform: finalPlatform,
+                    name: investmentName,
+                    ...cost,
+                    symbol: symbol.trim() || undefined,
+                    // A new position starts at cost in GBP until the first quote.
+                    current_price: cost.average_buy_price,
+                });
+            }
 
             onSave();
             handleClose();
             // Reset form
             setName('');
             setHoldings('');
-            setAmount('');
+            setEntry({ kind: 'amount_spent', text: '' });
+            setInputType('amount_spent');
             setSymbol('');
             setSelectedExistingInvestment(null);
             setIsNewInvestment(false);
@@ -285,11 +280,9 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
             setShowMarketDropdown(false);
         } catch (err) {
             console.error(err);
-            if (plannedPurchase) {
-                setPurchaseError('Couldn’t record the purchase. Check the investment is still linked in your Finance plan and try again.');
-            } else {
-                alert('Failed to add investment');
-            }
+            setPurchaseError(plannedPurchase
+                ? 'Couldn’t confirm the purchase. Retry this entry or check your holdings before starting another.'
+                : 'Couldn’t confirm the save. Check your holdings before retrying.');
         } finally {
             submitLock.current = false;
             setIsLoading(false);
@@ -361,6 +354,7 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
                                         <button
                                             disabled={isLoading}
                                             onClick={() => {
+                                                setPurchaseError('');
                                                 setView(plannedPurchase ? 'plan' : 'selection');
                                                 if (plannedPurchase) setSelectedExistingInvestment(null);
                                                 setPlannedPurchase(null);
@@ -701,10 +695,15 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
                                                 </label>
                                                 <input
                                                     id="purchase-quantity"
-                                                    type="number"
-                                                    step="any"
+                                                    type="text"
+                                                    inputMode="decimal"
+                                                    disabled={isLoading}
                                                     value={holdings}
-                                                    onChange={(e) => setHoldings(e.target.value)}
+                                                    onChange={(e) => {
+                                                        // When quantity changes, keep the visible price or total fixed.
+                                                        if (inputType !== entry.kind) setEntry({ kind: inputType, text: amount });
+                                                        setHoldings(e.target.value);
+                                                    }}
                                                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
                                                     placeholder="e.g. 15.5"
                                                     required
@@ -714,7 +713,8 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
                                                 <label className="block text-xs font-medium text-slate-400 mb-1">Input Type</label>
                                                 <select
                                                     value={inputType}
-                                                    onChange={(e) => setInputType(e.target.value as 'amount_spent' | 'avg_price')}
+                                                    disabled={isLoading}
+                                                    onChange={(e) => setInputType(e.target.value as CostInput)}
                                                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
                                                 >
                                                     <option value="amount_spent">Total Amount Spent</option>
@@ -725,14 +725,15 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
 
                                         <div>
                                             <label htmlFor="purchase-cost" className="block text-xs font-medium text-slate-400 mb-1">
-                                                {inputType === 'amount_spent' ? 'Total Amount Spent (£)' : 'Average Buy Price (£)'}
+                                                {inputType === 'amount_spent' ? 'Total Amount Spent (£)' : 'Average Buy Price (£ or p)'}
                                             </label>
                                             <input
                                                 id="purchase-cost"
-                                                type="number"
-                                                step="any"
+                                                type="text"
+                                                inputMode="decimal"
+                                                disabled={isLoading}
                                                 value={amount}
-                                                onChange={(e) => setAmount(e.target.value)}
+                                                onChange={(e) => setEntry({ kind: inputType, text: e.target.value })}
                                                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-blue-500"
                                                 placeholder="0.00"
                                                 required
@@ -740,15 +741,12 @@ export function AddInvestmentModal({ isOpen, onClose, onSave, existingPlatforms,
                                         </div>
 
                                         {/* Preview of updated totals when adding to existing */}
-                                        {selectedExistingInvestment && holdings && amount && (
+                                        {selectedExistingInvestment && cost && (
                                             <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1.5">
                                                 <p className="text-[11px] text-slate-500 font-medium uppercase tracking-wider">After this transaction</p>
                                                 {(() => {
-                                                    const newQty = parseFloat(holdings) || 0;
-                                                    const newAmt = parseFloat(amount) || 0;
-                                                    const newAmountSpent = inputType === 'amount_spent' ? newAmt : newQty * newAmt;
-                                                    const totalHoldings = selectedExistingInvestment.holdings + newQty;
-                                                    const totalSpent = selectedExistingInvestment.amount_spent + newAmountSpent;
+                                                    const totalHoldings = selectedExistingInvestment.holdings + cost.holdings;
+                                                    const totalSpent = holdingCost(selectedExistingInvestment) + cost.amount_spent;
                                                     const newAvgPrice = totalHoldings > 0 ? totalSpent / totalHoldings : 0;
                                                     return (
                                                         <div className="grid grid-cols-3 gap-2 text-center">

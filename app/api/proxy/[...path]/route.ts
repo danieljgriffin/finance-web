@@ -1,100 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canAccessWeb, sameOrigin, usesLocalAccess } from "@/lib/webAccess";
+import { allowedHost, canAccessWeb, canReadWidget, sameOrigin, usesLocalAccess } from "@/lib/webAccess";
 
-const LOCAL_DEMO_MODE = process.env.NEXT_PUBLIC_LOCAL_DEMO_MODE === "true";
 type ProxyContext = { params: Promise<{ path?: string[] }> };
 
 async function proxy(req: NextRequest, ctx: ProxyContext) {
-    const cacheControl = { "Cache-Control": "private, no-store" };
-    if (!canAccessWeb(req)) {
-        return NextResponse.json({ error: "Sign in to Axiom Wealth." }, { status: 401, headers: cacheControl });
-    }
-    if (req.method !== "GET" && !usesLocalAccess() && !sameOrigin(req)) {
-        return NextResponse.json({ error: "Invalid request origin." }, { status: 403, headers: cacheControl });
-    }
-    const BASE = process.env.FINANCE_API_BASE_URL ?? (usesLocalAccess() ? "http://127.0.0.1:8000" : undefined);
-    const TOKEN = process.env.PERSONAL_API_TOKEN ?? (usesLocalAccess() ? "dev-token-123" : undefined);
-    if (!BASE) {
-        return NextResponse.json(
-            { error: "Missing FINANCE_API_BASE_URL" },
-            { status: 500 }
-        );
-    }
+    const headers = { "Cache-Control": "private, no-store" };
+    const fail = (status: number, error: string) => NextResponse.json({error}, {status, headers});
+    if (!allowedHost(req)) return fail(403, "Invalid request host.");
+    const web = canAccessWeb(req);
+    if (!web && !canReadWidget(req)) return fail(401, "Sign in to WORTH.");
+    const local = usesLocalAccess();
+    if (req.method !== "GET" && !local && !sameOrigin(req)) return fail(403, "Invalid request origin.");
 
-    if (!TOKEN) {
-        return NextResponse.json(
-            { error: "Missing PERSONAL_API_TOKEN" },
-            { status: 500 }
-        );
-    }
+    const base = process.env.FINANCE_API_BASE_URL ?? (local ? "http://127.0.0.1:8000" : undefined);
+    const token = process.env.PERSONAL_API_TOKEN ?? (local ? "dev-token-123" : undefined);
+    if (!base || !token) return fail(503, "Finance service is unavailable.");
 
-    if (LOCAL_DEMO_MODE) {
-        const hostname = new URL(BASE).hostname;
-        if (hostname !== "127.0.0.1" && hostname !== "localhost") {
-            return NextResponse.json(
-                { error: "Local demo mode requires a loopback API" },
-                { status: 500 }
-            );
-        }
-    }
-
-    // Next.js 15: params is a Promise
-    const params = await ctx.params;
-    const pathArr = params?.path ?? [];
-    const path = pathArr.join("/");
-
-    const urlObj = new URL(req.url);
-    const search = urlObj.search;
-
-    // Remove trailing slash from BASE to avoid double slashes if path starts with empty
-    const cleanBase = BASE.replace(/\/+$/, "");
-    const url = `${cleanBase}/${path}${search}`;
-
+    const {path: parts = []} = await ctx.params;
+    if (!parts.length || parts.some(p => !p || p === "." || p === "..")) return fail(400, "Invalid route.");
+    const path = parts.map(encodeURIComponent).join("/");
+    if (!web && path !== "net-worth/widget") return fail(403, "Invalid widget route.");
+    // FastAPI expects the trailing slash only on these collection endpoints.
+    const suffix = path === "holdings" || path === "goals" ? "/" : "";
+    const url = base.replace(/\/+$/, "") + "/" + path + suffix + req.nextUrl.search;
     try {
-        // Read the request body for POST/PUT/PATCH methods
-        let body: string | null = null;
-        if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
-            body = await req.text();
-        }
-
         const upstream = await fetch(url, {
             method: req.method,
             headers: {
-                Authorization: `Bearer ${TOKEN}`,
+                Authorization: "Bearer " + token,
                 "Content-Type": "application/json",
             },
-            body: body,
+            body: req.method === "GET" || req.method === "HEAD" ? null : await req.text(),
             cache: "no-store",
+            redirect: "error",
         });
-
-        const responseBody = await upstream.text();
-
-        return new NextResponse(responseBody, {
+        if (upstream.status >= 500) return fail(upstream.status, "Finance service is unavailable.");
+        // A failed server-to-server authentication is distinct from an expired web session.
+        if (upstream.status === 401) return fail(502, "Finance service authentication failed.");
+        return new NextResponse(upstream.status === 204 ? null : await upstream.text(), {
             status: upstream.status,
-            headers: {
-                ...cacheControl,
-                "content-type":
-                    upstream.headers.get("content-type") ?? "application/json",
-            },
+            headers: { ...headers, "content-type": "application/json" },
         });
-    } catch (error) {
-        console.error("Proxy Error:", error);
-        return NextResponse.json({ error: "Proxy Failed", details: String(error) }, { status: 500 });
+    } catch {
+        return fail(502, "Finance service is unavailable.");
     }
 }
 
-export async function GET(req: NextRequest, ctx: ProxyContext) {
-    return proxy(req, ctx);
-}
-export async function POST(req: NextRequest, ctx: ProxyContext) {
-    return proxy(req, ctx);
-}
-export async function PUT(req: NextRequest, ctx: ProxyContext) {
-    return proxy(req, ctx);
-}
-export async function PATCH(req: NextRequest, ctx: ProxyContext) {
-    return proxy(req, ctx);
-}
-export async function DELETE(req: NextRequest, ctx: ProxyContext) {
-    return proxy(req, ctx);
-}
+export {proxy as GET, proxy as POST, proxy as PUT, proxy as PATCH, proxy as DELETE};

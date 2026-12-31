@@ -15,6 +15,7 @@ export function EditPlatformModal({ platformName, isOpen, onClose, onSave }: Edi
     const [newName, setNewName] = useState(platformName);
     const [selectedColor, setSelectedColor] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
+    const [saveError, setSaveError] = useState('');
 
     // Preset colors matching Tailwind classes used + some hexes if needed,
     // but better to stick to classes for consistency OR use HEX if we want true freedom.
@@ -50,21 +51,24 @@ export function EditPlatformModal({ platformName, isOpen, onClose, onSave }: Edi
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
+            setSaveError('');
             setIsSaving(true);
             // We need to pass both name and color. The API might need strict separation if renaming logic is separate.
             // But we can bundle it in onSave wrapper in parent.
             await onSave(platformName, newName, selectedColor || undefined);
             onClose();
         } catch (error) {
-            console.error("Failed to update platform", error);
+            setSaveError(error instanceof Error && error.message.startsWith('API Error: 409')
+                ? 'Connected Trading 212 accounts cannot be renamed.'
+                : 'Couldn’t save the platform. Check the details and try again.');
         } finally {
             setIsSaving(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-            <div className="bg-[#0B101B] border border-slate-800 rounded-2xl p-6 w-full max-w-sm shadow-2xl">
+        <div role="dialog" aria-modal="true" aria-label="Edit platform" className="fixed inset-0 z-50 overflow-y-auto flex items-start justify-center py-6 px-3 bg-black/50 backdrop-blur-sm">
+            <div className="bg-[#0B101B] border border-slate-800 rounded-2xl p-6 w-full my-auto max-w-sm shadow-2xl">
                 <div className="flex justify-between items-center mb-6">
                     <h2 className="text-xl font-bold text-white">Edit Platform</h2>
                     <button onClick={onClose} className="text-slate-400 hover:text-white transition-colors">
@@ -78,6 +82,7 @@ export function EditPlatformModal({ platformName, isOpen, onClose, onSave }: Edi
                         <input
                             type="text"
                             value={newName}
+                            disabled={platformName.trim().toLowerCase() === 'cash'}
                             onChange={(e) => setNewName(e.target.value)}
                             className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-blue-500 transition-colors"
                         />
@@ -98,6 +103,7 @@ export function EditPlatformModal({ platformName, isOpen, onClose, onSave }: Edi
                         </div>
                     </div>
 
+                    {saveError && <p role="alert" className="text-sm text-rose-300">{saveError}</p>}
                     <div className="flex gap-3 mt-8">
                         <button
                             type="button"

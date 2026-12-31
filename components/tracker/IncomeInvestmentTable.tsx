@@ -1,57 +1,25 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { api, CreateCashflowMovement, CreateTrackerEntry, IncomeData } from '@/lib/apiClient';
+import { useMemo, useRef, useState } from 'react';
+import { useQueryClient, useQuery } from '@tanstack/react-query';
+import { api, IncomeData } from '@/lib/apiClient';
 import { Edit2, LoaderCircle, Save, X, Plus, Trash2 } from 'lucide-react';
-import { RecordActivityModal } from '@/components/tracker/RecordActivityModal';
 
-function getLocalDateValue() {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-}
-
-interface IncomeInvestmentTableProps {
-    platforms?: string[];
-}
-
-export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestmentTableProps) {
-    const [data, setData] = useState<IncomeData[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
+export default function IncomeInvestmentTable() {
+    const { data: raw, isLoading, isError } = useQuery({ queryKey: ['worthIncome'], queryFn: () => api.getIncomeData() });
+    const data = useMemo(() => [...(raw ?? [])].sort((a, b) => a.year.localeCompare(b.year)), [raw]);
     const [isSaving, setIsSaving] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
-    const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
-    const [isRecordingActivity, setIsRecordingActivity] = useState(false);
     const saveInFlightRef = useRef(false);
     const queryClient = useQueryClient();
 
     // Edit state
     const [editData, setEditData] = useState<IncomeData[]>([]);
-
-    useEffect(() => {
-        fetchData();
-    }, []);
-
-    const fetchData = async () => {
-        try {
-            setIsLoading(true);
-            const result = await api.getIncomeData();
-            // Sort by year ascending (e.g., 2017, 2018 ...)
-            const sorted = result.sort((a, b) => a.year.localeCompare(b.year));
-            setData(sorted);
-            setEditData(sorted);
-        } catch (error) {
-            console.error("Failed to fetch income data", error);
-        } finally {
-            setIsLoading(false);
-        }
-    };
+    const initialTotals = useRef<IncomeData[]>([]);
 
     const handleEdit = () => {
-        setEditData([...data]); // Reset to current data
+        initialTotals.current = data;
+        setEditData([...data]);
         setIsEditing(true);
     };
 
@@ -73,7 +41,7 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
             return;
         }
 
-        const originalsByYear = new Map(data.map((item) => [item.year, item]));
+        const originalsByYear = new Map(initialTotals.current.map((item) => [item.year, item]));
         const changedRows = editData.filter((item) => {
             const original = originalsByYear.get(item.year);
             return !original
@@ -81,6 +49,14 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                 || Number(original.investment) !== Number(item.investment);
         });
 
+        if (changedRows.some(row => {
+            const old = originalsByYear.get(row.year);
+            const latest = data.find(item => item.year === row.year);
+            return old?.income !== latest?.income || old?.investment !== latest?.investment;
+        })) {
+            alert('A recent activity changed these totals. Cancel and reopen Edit totals to use the latest figures.');
+            return;
+        }
         if (changedRows.length === 0) {
             setIsEditing(false);
             return;
@@ -89,24 +65,14 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
         saveInFlightRef.current = true;
         setIsSaving(true);
         try {
-            const effectiveDate = getLocalDateValue();
-            const effectiveYear = effectiveDate.slice(0, 4);
-            const promises = changedRows.map(item =>
-                api.updateIncomeData(
-                    item.year,
-                    item.income,
-                    item.investment,
-                    item.year === effectiveYear ? effectiveDate : undefined,
-                )
-            );
-            await Promise.all(promises);
-
-            await fetchData(); // Refresh
-            await queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
+            await api.fetch('/cashflow/legacy-totals', {
+                method: 'PUT', body: JSON.stringify(changedRows.map(({ year, income, investment }) => ({ year, income, investment }))),
+            });
+            await queryClient.invalidateQueries();
             setIsEditing(false);
         } catch (error) {
             console.error("Failed to save data", error);
-            alert("Failed to save changes");
+            alert('Check your totals. Use pounds and pence. From 2027, correct dated entries in Activity.');
         } finally {
             saveInFlightRef.current = false;
             setIsSaving(false);
@@ -119,47 +85,11 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
         setEditData(newData);
     };
 
-    const refreshAfterActivity = async () => {
-        await fetchData();
-        await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] }),
-            queryClient.invalidateQueries({ queryKey: ['cashflowMovements'] }),
-        ]);
-    };
-
-    const handleSaveTrackerEntry = async (entry: CreateTrackerEntry) => {
-        setIsRecordingActivity(true);
-        try {
-            await api.createTrackerEntry(entry);
-            await refreshAfterActivity();
-        } finally {
-            setIsRecordingActivity(false);
-        }
-    };
-
-    const handleSaveMovement = async (movement: CreateCashflowMovement) => {
-        setIsRecordingActivity(true);
-        try {
-            await api.createCashflowMovement(movement);
-            await refreshAfterActivity();
-        } finally {
-            setIsRecordingActivity(false);
-        }
-    };
-
     const addNewRow = () => {
-        // Check if exists, if so increment? Or just let user type.
-        // User can type the year.
         setEditData([...editData, { year: '', income: 0, investment: 0 }]);
     };
 
     const removeRow = (index: number) => {
-        // Only allow removing in edit mode (visually), but API doesn't have delete yet?
-        // The prompt says "update numbers", doesn't explicitly ask for delete.
-        // Let's assume we can't delete from DB easily without an endpoint, so just UI remove for new unsaved rows?
-        // Or actually, if we just want to update numbers, maybe we assume rows exist or only "add new" works for new years.
-        // For now, let's just allow adding new rows and editing existing.
-        // If user wants to "delete", setup 0/0? 
         const newData = [...editData];
         newData.splice(index, 1);
         setEditData(newData);
@@ -178,30 +108,30 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
         return <div className="animate-pulse bg-slate-900 h-64 rounded-xl border border-slate-800" />;
     }
 
+    if (isError && !raw) return <p role="alert">Unable to load annual totals.</p>;
     const displayData = isEditing ? editData : data;
 
     return (
-        <div className="space-y-4">
+        <div id="income" className="space-y-4 pt-3">
             {/* Header */}
-            <div className="flex justify-between items-center bg-black/40 p-4 rounded-xl border border-slate-800">
+            <div className="flex flex-wrap gap-3 justify-between items-center">
                 <div>
-                    <h2 className="text-xl font-bold text-white">Income vs Investments Overview</h2>
-                    <p className="text-slate-400 text-sm">Track yearly take-home income and investment amounts</p>
+                    <h2 className="text-[22px] tracking-tight font-semibold text-white">Income vs Investments Overview</h2>
+                    <p className="text-slate-400 text-sm">{isEditing ? 'Edit totals through 2026. For dated pay or deposits, edit Activity above.' : 'Annual take-home pay and gross investment funding'}</p>
                 </div>
                 <div className="flex items-center gap-2">
                     {!isEditing ? (
                         <>
-                            <button
-                                type="button"
-                                onClick={() => setIsActivityModalOpen(true)}
-                                className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm font-medium text-emerald-300 transition-colors hover:border-emerald-400/50 hover:bg-emerald-500/15"
+                            <a
+                                href="#record-activity"
+                                className="flex items-center gap-2 rounded-full bg-[#78B5FF] px-3 py-2 text-sm font-semibold text-[#081321] transition-colors hover:bg-[#A0DFFF]"
                             >
                                 <Plus className="w-4 h-4" />
                                 Record activity
-                            </button>
+                            </a>
                             <button
                                 onClick={handleEdit}
-                                className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition-colors"
+                                className="flex items-center gap-2 px-3 py-1.5 bg-[#193553] hover:bg-[#21476F] text-[#CEEAFF] rounded-full text-sm font-medium transition-colors"
                             >
                                 <Edit2 className="w-4 h-4" />
                                 Edit totals
@@ -231,11 +161,11 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
             </div>
 
             {/* Table */}
-            <div className="bg-[#0B101B] border border-slate-800 rounded-xl overflow-hidden">
+            <div className="bg-[#0E1E33] border border-white/[.09] rounded-3xl overflow-hidden tabular-nums">
                 <div className="overflow-x-auto">
-                    <table className="w-full text-left">
+                    <table aria-label="Income vs Investments Overview" className="w-full text-left">
                         <thead>
-                            <tr className="bg-[#0f1623] border-b border-slate-800">
+                            <tr className="bg-[#13253C] border-b border-slate-800">
                                 <th className="p-4 text-xs font-bold text-slate-400 uppercase tracking-wider">Year</th>
                                 <th className="p-4 text-xs font-bold text-slate-400 uppercase tracking-wider text-right">Take Home Income</th>
                                 <th className="p-4 text-xs font-bold text-slate-400 uppercase tracking-wider text-right">Invested</th>
@@ -249,10 +179,11 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                                 const invested = Number(row.investment) || 0;
                                 const percent = income > 0 ? (invested / income) * 100 : 0;
 
+                                const legacy = !data[index] || Number(row.year) <= 2026;
                                 return (
                                     <tr key={index} className="hover:bg-slate-800/30 transition-colors">
-                                        <td className="p-4 text-white font-medium">
-                                            {isEditing ? (
+                                        <td className="px-4 py-3 text-white font-medium">
+                                            {isEditing && !data[index] ? (
                                                 <input
                                                     type="text"
                                                     value={row.year}
@@ -264,8 +195,8 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                                                 row.year
                                             )}
                                         </td>
-                                        <td className="p-4 text-right">
-                                            {isEditing ? (
+                                        <td className="p-3 text-right">
+                                            {isEditing && legacy ? (
                                                 <div className="flex items-center justify-end gap-2">
                                                     <span className="text-slate-500">£</span>
                                                     <input
@@ -276,13 +207,13 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                                                     />
                                                 </div>
                                             ) : (
-                                                <span className="bg-slate-800/50 border border-slate-700/50 rounded px-2 py-1.5 text-slate-300 text-sm font-medium">
-                                                    £{income.toLocaleString()}
+                                                <span className="bg-white/[.045] border border-white/[.06] rounded-lg px-2 py-1.5 text-slate-300 text-sm font-medium">
+                                                    £{income.toLocaleString('en-GB', { maximumFractionDigits: 2 })}
                                                 </span>
                                             )}
                                         </td>
-                                        <td className="p-4 text-right">
-                                            {isEditing ? (
+                                        <td className="p-3 text-right">
+                                            {isEditing && legacy ? (
                                                 <div className="flex items-center justify-end gap-2">
                                                     <span className="text-slate-500">£</span>
                                                     <input
@@ -293,12 +224,12 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                                                     />
                                                 </div>
                                             ) : (
-                                                <span className="bg-slate-800/50 border border-slate-700/50 rounded px-2 py-1.5 text-slate-300 text-sm font-medium">
-                                                    £{invested.toLocaleString()}
+                                                <span className="bg-white/[.045] border border-white/[.06] rounded-lg px-2 py-1.5 text-slate-300 text-sm font-medium">
+                                                    £{invested.toLocaleString('en-GB', { maximumFractionDigits: 2 })}
                                                 </span>
                                             )}
                                         </td>
-                                        <td className="p-4 text-right">
+                                        <td className="p-3 text-right">
                                             <span className="text-slate-300 font-medium">
                                                 {percent.toFixed(1)}%
                                             </span>
@@ -306,6 +237,7 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                                         {isEditing && (
                                             <td className="p-4 text-center">
                                                 <button
+                                                    aria-label="Remove unsaved year" hidden={!!data[index]}
                                                     onClick={() => removeRow(index)}
                                                     className="text-slate-500 hover:text-red-500"
                                                 >
@@ -318,11 +250,11 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                             })}
 
                             {/* Total Row */}
-                            <tr className="bg-[#0f1623] font-bold border-t-2 border-slate-700">
-                                <td className="p-4 text-white">TOTAL</td>
-                                <td className="p-4 text-right text-white">£{totals.totalIncome.toLocaleString()}</td>
-                                <td className="p-4 text-right text-white">£{totals.totalInvested.toLocaleString()}</td>
-                                <td className="p-4 text-right text-emerald-500">{totals.percentInvested.toFixed(1)}%</td>
+                            <tr className="bg-[#13253C] font-bold border-t-2 border-slate-700">
+                                <td className="px-4 py-3 text-white">TOTAL</td>
+                                <td className="p-3 text-right text-white">£{totals.totalIncome.toLocaleString('en-GB', { maximumFractionDigits: 2 })}</td>
+                                <td className="p-3 text-right text-white">£{totals.totalInvested.toLocaleString('en-GB', { maximumFractionDigits: 2 })}</td>
+                                <td className="p-3 text-right text-[#67E1B4]">{totals.percentInvested.toFixed(1)}%</td>
                                 {isEditing && <td></td>}
                             </tr>
                         </tbody>
@@ -342,15 +274,6 @@ export default function IncomeInvestmentTable({ platforms = [] }: IncomeInvestme
                 </div>
             </div>
 
-            {isActivityModalOpen && (
-                <RecordActivityModal
-                    platforms={platforms.filter((platform) => platform.trim().toLowerCase() !== 'cash')}
-                    isSaving={isRecordingActivity}
-                    onClose={() => setIsActivityModalOpen(false)}
-                    onSaveEntry={handleSaveTrackerEntry}
-                    onSaveMovement={handleSaveMovement}
-                />
-            )}
         </div>
     );
 }

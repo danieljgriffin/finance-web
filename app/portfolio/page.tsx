@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, Investment } from '@/lib/apiClient';
 import { InvestmentPlatformCard } from '@/components/investments/InvestmentPlatformCard';
@@ -39,20 +39,39 @@ export default function InvestmentsPage() {
         refetchInterval: 30000,
     });
 
+    const loaded = !!data;
+    useEffect(() => {
+        // Account rows only exist once the snapshot has arrived.
+        const fragment = window.location.hash.slice(1);
+        if (!loaded || !fragment.startsWith('account-')) return;
+        const frame = requestAnimationFrame(() => {
+            const card = document.getElementById(fragment);
+            card?.scrollIntoView({ block: 'start' });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [loaded]);
+
+    const refreshValuation = () => {
+        void queryClient.invalidateQueries({ queryKey: ['banks'] });
+        void queryClient.invalidateQueries({ queryKey: ['financePlanPlatforms'] });
+        void queryClient.invalidateQueries({ queryKey: ['portfolio'] });
+        void queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
+    };
+
     // Mutations
     const updateInvestmentMutation = useMutation({
         mutationFn: ({ id, updates }: { id: number, updates: Partial<Investment> }) => api.updateInvestment(id, updates),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+        onSuccess: refreshValuation
     });
 
     const deleteInvestmentMutation = useMutation({
         mutationFn: (id: number) => api.deleteInvestment(id),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+        onSuccess: refreshValuation
     });
 
     const updateCashMutation = useMutation({
         mutationFn: ({ platform, amount }: { platform: string, amount: number }) => api.updatePlatformCash(platform, amount),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+        onSuccess: refreshValuation
     });
 
     const updatePlatformMutation = useMutation({
@@ -85,14 +104,14 @@ export default function InvestmentsPage() {
     };
 
     const handleSaveInvestment = async (id: number, updates: Partial<Investment>) => {
-        updateInvestmentMutation.mutate({ id, updates });
+        await updateInvestmentMutation.mutateAsync({ id, updates });
         setIsEditModalOpen(false);
     };
 
     const handleAddInvestment = () => setIsAddModalOpen(true);
 
     const handleSaveNewInvestment = () => {
-        queryClient.invalidateQueries({ queryKey: ['portfolio'] });
+        refreshValuation();
         setIsAddModalOpen(false);
     };
 
@@ -149,6 +168,8 @@ export default function InvestmentsPage() {
 
             <InvestmentSummaryCard
                 totalPortfolioValue={data.total_value}
+                bankCash={data.platforms.reduce((sum, platform) =>
+                    platform.name.trim().toLowerCase() === 'cash' ? sum + platform.total_value : sum, 0)}
                 totalInvested={data.total_invested}
                 totalProfit={data.total_pl}
                 totalProfitPercent={data.total_pl_percent}
@@ -175,11 +196,11 @@ export default function InvestmentsPage() {
                 isOpen={isAddModalOpen}
                 onClose={() => setIsAddModalOpen(false)}
                 onSave={handleSaveNewInvestment}
-                existingPlatforms={data.platforms.map((p) => p.name)}
+                existingPlatforms={data.platforms.map((p) => p.name).filter(name => name !== 'Cash')}
                 platformsData={data.platforms.map((p) => ({ name: p.name, investments: p.investments }))}
             />
 
-            {selectedInvestment && (
+            {isEditModalOpen && selectedInvestment && (
                 <EditInvestmentModal
                     investment={selectedInvestment}
                     isOpen={isEditModalOpen}

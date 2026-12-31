@@ -2,14 +2,12 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { api, MonthlyTrackerData } from '@/lib/apiClient';
-import { Plus, Edit2, Bot } from 'lucide-react';
+import { MONTHS, monthlyChangePercent, reportingDate, yearlyChangePercent } from '@/lib/portfolioMetrics';
+import { Plus, Edit2, Save, X } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Activity } from '@/components/tracker/Activity';
 import { cn } from '@/lib/utils';
 import IncomeInvestmentTable from '@/components/tracker/IncomeInvestmentTable';
-
-const MONTHS = [
-    '1st Jan', '1st Feb', '1st Mar', '1st Apr', '1st May', '1st Jun',
-    '1st Jul', '1st Aug', '1st Sep', '1st Oct', '1st Nov', '1st Dec'
-];
 
 function sortPlatformNames(names: string[]) {
     return names.sort((a, b) => {
@@ -24,10 +22,20 @@ export default function TrackerPage() {
     const [customColors, setCustomColors] = useState<Record<string, string>>({});
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+    const currentYear = Number(reportingDate().slice(0, 4));
+    const lastEditableYear = Math.min(currentYear, 2026);
+    const [selectedYear, setSelectedYear] = useState<number>(currentYear);
     const [availableYears, setAvailableYears] = useState<number[]>([]);
-    const [currentNetWorth, setCurrentNetWorth] = useState<number>(0);
+    const [currentNetWorth, setCurrentNetWorth] = useState<number | null>(null);
     const [registeredPlatforms, setRegisteredPlatforms] = useState<string[]>([]);
+    const [editing, setEditing] = useState(false);
+    const [adding, setAdding] = useState(false);
+    const [newYear, setNewYear] = useState('');
+    const [changes, setChanges] = useState<Record<string, Record<string, string>>>({});
+    const [saving, setSaving] = useState(false);
+    const [problem, setProblem] = useState('');
+    const [reload, setReload] = useState(0);
+    const queryClient = useQueryClient();
 
     useEffect(() => {
         async function fetchData() {
@@ -42,7 +50,7 @@ export default function TrackerPage() {
 
                 setCustomColors(colors || {});
                 setRegisteredPlatforms(Object.keys(holdings || {}));
-                if (summary && summary.total_networth) {
+                if (summary?.total_networth != null) {
                     setCurrentNetWorth(summary.total_networth);
                 }
 
@@ -55,16 +63,13 @@ export default function TrackerPage() {
 
                     // Distinct years for dropdown - always include current year for "auto creation" effect
                     const dbYears = data.map(d => d.year);
-                    const currentYear = new Date().getFullYear();
                     // Merge DB years with current year, unique and sorted descending
                     const distinctYears = Array.from(new Set([...dbYears, currentYear])).sort((a, b) => b - a);
 
                     setAvailableYears(distinctYears);
 
                     // Auto-select most recent year if not set
-                    if (distinctYears.length > 0 && !distinctYears.includes(selectedYear)) {
-                        setSelectedYear(distinctYears[0]); // Selects the newest year (e.g. 2026) defaults
-                    }
+                    setSelectedYear(year => distinctYears.includes(year) ? year : currentYear);
                 } else if (Array.isArray(nestedData)) {
                     setTrackerData(nestedData as MonthlyTrackerData[]);
                 } else {
@@ -78,7 +83,7 @@ export default function TrackerPage() {
             }
         }
         fetchData();
-    }, []);
+    }, [currentYear, reload]);
 
     // Process data for the selected year
     const yearData = useMemo(() => {
@@ -109,68 +114,63 @@ export default function TrackerPage() {
     // Helper to get value for a cell
     const getValue = (platform: string, month: string) => {
         const monthData = yearData.find(d => d.month === month);
-        return monthData?.platform_breakdown?.[platform] || 0;
+        return monthData?.platform_breakdown?.[platform];
     };
 
     // Helper to get total for a month
     const getMonthTotal = (month: string) => {
         const monthData = yearData.find(d => d.month === month);
-        return monthData?.total_networth || 0;
+        return monthData?.total_networth;
     };
 
-    // Helper to get MoM change
-    const getMonthChange = (monthIndex: number) => {
-        const currentMonth = MONTHS[monthIndex];
-        const currentTotal = getMonthTotal(currentMonth);
+    const yearlyIncrease = yearlyChangePercent(
+        trackerData ?? [], selectedYear, currentYear, currentNetWorth,
+    );
 
-        // If we have no data for current month, return 0 (don't show big drops if data is missing)
-        const hasCurrentData = yearData.some(d => d.month === currentMonth);
-        if (!hasCurrentData) return { change: 0, percent: 0 };
-
-        let prevTotal = 0;
-
-        if (monthIndex > 0) {
-            const prevMonth = MONTHS[monthIndex - 1];
-            prevTotal = getMonthTotal(prevMonth);
-        } else {
-            // Jan case: Need to fetch Dec of previous year
-            const prevYear = selectedYear - 1;
-            // Look into the COMPLETE trackerData array for the previous year's record
-            const prevYearDecData = trackerData?.find(d => d.year === prevYear && (d.month === '1st Dec' || d.month === 'Dec'));
-            prevTotal = prevYearDecData?.total_networth || 0;
+    const beginYear = () => {
+        const year = Number(newYear);
+        if (!/^\d{4}$/.test(newYear) || year < 1900 || year > lastEditableYear || availableYears.includes(year)) {
+            setProblem('Choose an unlisted year between 1900 and ' + lastEditableYear + '.');
+            return;
         }
-
-        if (prevTotal === 0) return { change: 0, percent: 0 };
-
-        const change = currentTotal - prevTotal;
-        const percent = (change / prevTotal) * 100;
-
-        return { change, percent };
+        setProblem('');
+        setSelectedYear(year);
+        setEditing(true);
     };
 
-    // Yearly change metric
-    const yearlyIncrease = useMemo(() => {
-        const janTotal = getMonthTotal('1st Jan');
-        if (janTotal === 0) return 0;
+    const stopEditing = () => {
+        if (adding) setSelectedYear(currentYear);
+        setChanges({});
+        setEditing(false);
+        setAdding(false);
+        setNewYear('');
+        setProblem('');
+    };
 
-        const currentYear = new Date().getFullYear();
-
-        // If we are looking at the current year, compare Jan 1st against the LIVE net worth
-        // This ensures the "Yearly Increase" matches the Dashboard which uses live values.
-        if (selectedYear === currentYear && currentNetWorth > 0) {
-            return ((currentNetWorth - janTotal) / janTotal) * 100;
+    const save = async () => {
+        const items = Object.entries(changes).flatMap(([month, fields]) => {
+            const edited = Object.entries(fields).filter(([platform, v]) => v !== '' && Number(v) !== getValue(platform, month));
+            const first = selectedYear + '-' + String(MONTHS.indexOf(month) + 1).padStart(2, '0') + '-01';
+            return edited.length ? [{ month: first, values: Object.fromEntries(edited) }] : [];
+        });
+        if (!items.length) {
+            setProblem('Change a balance or choose Cancel. Enter zero to record an empty balance.');
+            return;
         }
-
-        // For past years (or if live data missing), compare against the latest available month record
-        // Find the last month with data. Priority: Dec, else work backwards
-        let lastMonthIndex = MONTHS.length - 1;
-        while (lastMonthIndex > 0 && !yearData.some(d => d.month === MONTHS[lastMonthIndex])) {
-            lastMonthIndex--;
-        }
-        const lastTotal = getMonthTotal(MONTHS[lastMonthIndex]);
-
-        return ((lastTotal - janTotal) / janTotal) * 100;
-    }, [yearData, selectedYear, currentNetWorth]);
+        setSaving(true);
+        try {
+            await api.fetch('/cashflow/openings', { method: 'PUT', body: JSON.stringify(items) });
+            setEditing(false);
+            setAdding(false);
+            setProblem('');
+            setNewYear('');
+            setChanges({});
+            setReload(v => v + 1);
+            void queryClient.invalidateQueries();
+        } catch {
+            setProblem('Could not save. Use non-negative balances in pounds and pence.');
+        } finally { setSaving(false); }
+    };
 
     if (isLoading) {
         return <div className="p-8 text-center text-slate-400 animate-pulse">Loading tracker data...</div>;
@@ -198,14 +198,20 @@ export default function TrackerPage() {
     };
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-5 min-w-0 max-w-full">
+            <Activity platforms={activityPlatforms} />
             {/* Header */}
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-black/40 p-4 rounded-xl border border-slate-800">
-                <h1 className="text-2xl font-bold text-white">Yearly Tracker</h1>
+            <div id="yearly" className="flex flex-wrap justify-between items-center gap-3 pt-3">
+                <h2 className="text-[22px] font-semibold tracking-tight text-white">Yearly Tracker</h2>
 
-                <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-2">
-                        <label htmlFor="year-select" className="text-slate-400 text-sm">Year:</label>
+                <div className="flex flex-wrap items-center gap-3">
+                    {adding && !editing ? <>
+                        <input aria-label="New tracker year" placeholder="Year" type="number" min="1900" max={lastEditableYear}
+                            className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-1.5 w-24"
+                            value={newYear} onChange={e => setNewYear(e.target.value)} />
+                        <button className="text-[#a0dfff] text-sm font-semibold" onClick={beginYear}>Add balances</button>
+                    </> : !editing && <div className="flex items-center gap-2">
+                        <label htmlFor="year-select" className="text-slate-400 text-sm">Year</label>
                         <select
                             id="year-select"
                             value={selectedYear}
@@ -216,54 +222,56 @@ export default function TrackerPage() {
                                 <option key={year} value={year}>{year}</option>
                             ))}
                         </select>
-                    </div>
+                    </div>}
 
-                    <button className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition-colors">
-                        <Plus className="w-4 h-4" />
-                        Add Year
-                    </button>
-                    <button className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium transition-colors">
-                        <Edit2 className="w-4 h-4" />
-                        Edit
-                    </button>
+                    {!adding && !editing ? <>
+                        <button onClick={() => setAdding(true)} className="flex items-center gap-2 px-3 py-2 bg-[#193553] hover:bg-[#21476F] text-[#CEEAFF] rounded-full text-sm font-medium transition-colors">
+                            <Plus className="w-4 h-4" />
+                            Add Year
+                        </button>
+                        {selectedYear <= lastEditableYear && <button onClick={() => setEditing(true)} className="flex items-center gap-2 px-3 py-2 bg-[#193553] hover:bg-[#21476F] text-[#CEEAFF] rounded-full text-sm font-medium transition-colors">
+                            <Edit2 className="w-4 h-4" />
+                            Edit
+                        </button>}
 
-                    <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 ml-2">
-                        <Bot className="w-4 h-4" />
-                        Tracker auto-populated on 1st of each month
-                    </div>
+                    </> : <>
+                        <button onClick={stopEditing} disabled={saving} className="flex items-center gap-1.5 text-sm text-slate-300"><X size={16} />Cancel</button>
+                        {editing && <button onClick={save} disabled={saving} className="flex items-center gap-1.5 text-sm px-3 py-2 rounded-full bg-[#78B5FF] text-[#081321] font-semibold"><Save size={16} />Save</button>}
+                    </>}
                 </div>
             </div>
+            {problem && <p role="alert" className="text-sm text-[#ff958e]">{problem}</p>}
 
             {/* Main Content Card */}
-            <div className="bg-[#0B101B] border border-slate-800 rounded-xl overflow-hidden shadow-sm">
+            <div className="bg-[#0E1E33] border border-white/[.09] rounded-3xl overflow-hidden shadow-sm tabular-nums">
 
                 {/* Card Header with Metric */}
-                <div className="px-6 py-6 border-b border-slate-800 flex justify-between items-start">
+                <div className="p-4 sm:px-6 sm:py-5 border-b border-slate-800 flex flex-wrap gap-3 justify-between items-center">
                     <div>
-                        <h2 className="text-xl font-bold text-white mb-1">{selectedYear} Monthly Net Worth Tracking</h2>
-                        <p className="text-slate-400 text-sm">Track platform values on the 1st of each month</p>
+                        <h3 className="text-lg font-semibold tracking-tight text-white mb-1">{selectedYear} Monthly Net Worth Tracking</h3>
+                        <p className="text-slate-400 text-sm">{editing ? 'Edit first-of-month balances. Totals update on save.' : selectedYear >= 2027 ? 'Each month opens at the previous UK close. Missing closes stay blank.' : 'Platform values on the first day of each month'}</p>
                     </div>
                     <div className="text-right">
-                        <div className="text-slate-400 text-xs font-medium uppercase tracking-wider mb-1">Yearly Net Worth Increase</div>
-                        <div className={cn("text-2xl font-bold", yearlyIncrease >= 0 ? "text-emerald-500" : "text-rose-500")}>
-                            {yearlyIncrease > 0 ? '+' : ''}{yearlyIncrease.toFixed(1)}%
+                        <div className="text-slate-400 text-xs font-medium uppercase tracking-wider mb-1">{selectedYear === currentYear ? 'Year-to-date net worth change' : 'Net worth change'}</div>
+                        <div className={cn("text-2xl font-bold", yearlyIncrease == null ? 'text-slate-400' : yearlyIncrease >= 0 ? "text-[#67E1B4]" : "text-[#FF958E]")}>
+                            {yearlyIncrease == null ? '—' : (yearlyIncrease > 0 ? '+' : '') + yearlyIncrease.toFixed(1) + '%'}
                         </div>
                     </div>
                 </div>
 
                 {/* Table Container */}
                 <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-[1200px]">
+                    <table aria-label="Monthly net worth by platform" className="w-full text-left border-collapse min-w-[1200px]">
                         <thead>
-                            <tr className="bg-[#0f1623] border-b border-slate-800">
+                            <tr className="bg-[#13253C] border-b border-slate-800">
                                 <th
-                                    className="sticky left-0 z-20 bg-[#0f1623] p-4 text-xs font-bold text-slate-400 uppercase tracking-wider border-r border-slate-800 w-48 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
+                                    className="sticky left-0 z-20 bg-[#13253C] p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider border-r border-slate-800 w-48 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
                                     style={{ position: 'sticky', left: 0 }}
                                 >
                                     Platform
                                 </th>
                                 {MONTHS.map(month => (
-                                    <th key={month} className="p-4 text-xs font-bold text-slate-400 uppercase tracking-wider text-right min-w-[120px]">
+                                    <th key={month} className="p-3 text-xs font-semibold text-slate-400 uppercase tracking-wider text-right min-w-[105px]">
                                         {month.toUpperCase()}
                                     </th>
                                 ))}
@@ -274,24 +282,29 @@ export default function TrackerPage() {
                             {platforms.map(platform => (
                                 <tr key={platform} className="hover:bg-slate-800/30 transition-colors group">
                                     <td
-                                        className="sticky left-0 z-20 bg-[#0B101B] group-hover:bg-[#161e2e] p-0 border-r border-slate-800 transition-colors shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
+                                        className="sticky left-0 z-20 bg-[#0E1E33] group-hover:bg-[#172F4A] p-0 border-r border-slate-800 transition-colors shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
                                         style={{ position: 'sticky', left: 0 }}
                                     >
-                                        <div className="flex items-center gap-3 p-4 h-full w-full">
+                                        <div className="flex items-center gap-2 p-3 h-full w-full">
                                             {renderPlatformDot(platform)}
-                                            <span className="text-white font-medium text-sm truncate max-w-[180px]" title={platform}>{platform}</span>
+                                            <span className="text-white font-medium text-sm truncate max-w-[110px] sm:max-w-[180px]" title={platform}>{platform}</span>
                                         </div>
                                     </td>
                                     {MONTHS.map(month => {
                                         const value = getValue(platform, month);
                                         return (
-                                            <td key={month} className="p-4 text-right">
-                                                {value > 0 ? (
-                                                    <div className="bg-slate-800/50 border border-slate-700/50 rounded px-2 py-1.5 text-slate-300 text-sm font-medium">
+                                            <td key={month} className="px-3 py-3 text-right">
+                                                {editing && (selectedYear < currentYear || Number(reportingDate().slice(5, 7)) > MONTHS.indexOf(month)) ? (
+                                                    <input aria-label={platform + ' ' + month} type="number" inputMode="decimal" min="0" step="0.01"
+                                                        className="rounded-lg bg-[#081321] text-white border border-slate-600 py-1 px-2 text-right w-28 text-sm"
+                                                        value={changes[month]?.[platform] ?? value ?? ''}
+                                                        onChange={e => setChanges({ ...changes, [month]: { ...changes[month], [platform]: e.target.value } })} />
+                                                ) : value != null && (selectedYear >= 2027 || value > 0) ? (
+                                                    <div className="bg-white/[.045] border border-white/[.06] rounded-lg px-2 py-1.5 text-slate-300 text-sm font-medium">
                                                         {Math.round(value).toLocaleString()}
                                                     </div>
                                                 ) : (
-                                                    <span className="text-slate-700">-</span>
+                                                    <span className="text-slate-500">—</span>
                                                 )}
                                             </td>
                                         );
@@ -300,15 +313,15 @@ export default function TrackerPage() {
                             ))}
 
                             {/* Spacer Row */}
-                            <tr className="h-4 bg-[#0f1623]/50">
-                                <td className="sticky left-0 z-20 bg-[#0f1623]/50 border-r border-slate-800" style={{ position: 'sticky', left: 0 }} />
+                            <tr className="h-4 bg-[#13253C]/50">
+                                <td className="sticky left-0 z-20 bg-[#13253C]/50 border-r border-slate-800" style={{ position: 'sticky', left: 0 }} />
                                 <td colSpan={12} />
                             </tr>
 
                             {/* Total Net Worth Row */}
-                            <tr className="bg-[#0f1623] font-bold">
+                            <tr className="bg-[#13253C] font-bold">
                                 <td
-                                    className="sticky left-0 z-20 bg-[#0f1623] p-4 text-white text-sm border-r border-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
+                                    className="sticky left-0 z-20 bg-[#13253C] p-4 text-white text-sm border-r border-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
                                     style={{ position: 'sticky', left: 0 }}
                                 >
                                     Total Net Worth
@@ -316,27 +329,27 @@ export default function TrackerPage() {
                                 {MONTHS.map(month => {
                                     const total = getMonthTotal(month);
                                     return (
-                                        <td key={month} className="p-4 text-right text-white">
-                                            {total > 0 ? `£${Math.round(total).toLocaleString()}` : '-'}
+                                        <td key={month} className="px-3 py-3 text-right text-white">
+                                            {total != null && (selectedYear >= 2027 || total > 0) ? `£${Math.round(total).toLocaleString()}` : '-'}
                                         </td>
                                     );
                                 })}
                             </tr>
 
                             {/* Month-on-Month Change Row */}
-                            <tr className="bg-[#0f1623] border-t border-slate-800">
+                            <tr className="bg-[#13253C] border-t border-slate-800">
                                 <td
-                                    className="sticky left-0 z-20 bg-[#0f1623] p-4 text-slate-400 text-sm border-r border-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
+                                    className="sticky left-0 z-20 bg-[#13253C] p-3 text-slate-400 text-sm border-r border-slate-800 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.5)]"
                                     style={{ position: 'sticky', left: 0 }}
                                 >
                                     Month-on-Month Change
                                 </td>
                                 {MONTHS.map((month, idx) => {
-                                    const { percent } = getMonthChange(idx);
+                                    const percent = monthlyChangePercent(trackerData ?? [], selectedYear, idx);
                                     return (
-                                        <td key={month} className="p-4 text-right text-sm">
-                                            {percent !== 0 ? (
-                                                <span className={percent > 0 ? 'text-emerald-500' : 'text-rose-500'}>
+                                        <td key={month} className="px-3 py-3 text-right text-sm">
+                                            {percent != null ? (
+                                                <span className={percent === 0 ? 'text-slate-400' : percent > 0 ? 'text-[#67E1B4]' : 'text-[#FF958E]'}>
                                                     {percent > 0 ? '+' : ''}{percent.toFixed(1)}%
                                                 </span>
                                             ) : '-'}
@@ -350,7 +363,7 @@ export default function TrackerPage() {
             </div>
 
             {/* Income vs Investment Section */}
-            <IncomeInvestmentTable platforms={activityPlatforms} />
+            <IncomeInvestmentTable />
         </div>
     );
 }

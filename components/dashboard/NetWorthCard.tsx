@@ -1,289 +1,140 @@
 'use client';
 
-import { NetWorthDashboardSummary } from '@/lib/apiClient';
-import { Eye } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import {
-    AreaChart,
-    Area,
-    XAxis,
-    YAxis,
-    CartesianGrid,
-    Tooltip,
-    ResponsiveContainer
-} from 'recharts';
-import { format } from 'date-fns';
 import { useState } from 'react';
-import CountUp from 'react-countup';
+import { Eye, EyeOff } from 'lucide-react';
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import type { HistoricalDataPoint, NetWorthDashboardSummary } from '@/lib/apiClient';
+import { dashboardPeriod, reportingDate } from '@/lib/portfolioMetrics';
+import { pounds, amount, percent, type Period } from '@/lib/worth';
+import { tint } from './Attribution';
+import s from './Dashboard.module.css';
 
-interface ChartDataPoint {
-    date: string;
-    value: number;
+const ranges = ['24H','1W','1M','3M','6M','1Y','YTD','Max'];
+const periods = ['month','year'] as const;
+
+function Chart({ data, message, range, hidden, current }: {
+    data: HistoricalDataPoint[]; message: string; range: string; hidden: boolean; current: number;
+}) {
+    if (hidden) return <div className={s.blank}>History hidden</div>;
+    const points = data.map(({date,value}) => {
+        // Intraday snapshots are stored as naive UTC in the API.
+        const utc = date.includes('T') && !/(Z|[+-]\d\d:\d\d)$/i.test(date) ? date+'Z' : date;
+        return { date, value, time:Date.parse(utc) };
+    }).filter(p => Number.isFinite(p.value) && Number.isFinite(p.time));
+    if (!points.length) return <div role="status" className={s.blank}>{message}</div>;
+    // On daily and monthly ranges, end at the same observed balance shown in the header.
+    if (['YTD','6M','1Y','Max'].includes(range)) {
+        const date = reportingDate();
+        if (points[points.length-1].date === date) points[points.length-1].value = current;
+        else if (date > points[points.length-1].date) points.push({ date, value:current, time:Date.parse(date) });
+    }
+    const dateLabel = (value: number, full = false) => {
+        const style: Intl.DateTimeFormatOptions = full
+            ? { day: 'numeric', month:'short', year:'numeric', ...(['24H','1W'].includes(range) ? {hour:'2-digit',minute:'2-digit'} : {}) }
+            : range === '24H' ? {hour:'2-digit',minute:'2-digit'}
+            : range === '1W' ? {weekday:'short'}
+            : range === '1M' || range === '3M' ? {day:'numeric',month:'short'}
+            : range === 'Max' ? {month:'short',year:'2-digit'}
+            : {month:'short'};
+        return new Date(value).toLocaleString('en-GB', { timeZone:'Europe/London', ...style });
+    };
+    return (
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+            <AreaChart data={points} margin={{top:10, left:5, bottom:0, right:4}}>
+                <defs>
+                    <linearGradient id="worthArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop stopColor="#62A3FF" stopOpacity=".36" />
+                        <stop offset="1" stopColor="#62A3FF" stopOpacity="0" />
+                    </linearGradient>
+                    <linearGradient id="worthTrace">
+                        <stop stopColor="#62A3FF"/><stop offset="1" stopColor="#A0DFFF"/>
+                    </linearGradient>
+                </defs>
+                <CartesianGrid vertical={false} stroke="#A0DFFF1C"/>
+                <XAxis dataKey="time" type="number" domain={['dataMin','dataMax']}
+                    tickFormatter={(value:number) => dateLabel(value)}
+                    minTickGap={22} height={26} tickMargin={11} stroke="#97B0CE" fontSize={11}
+                    axisLine={false} tickLine={false} />
+                <YAxis orientation="right" domain={['auto','auto']} width={57} tickCount={4}
+                    tickFormatter={(n:number) => range==='24H' || Math.abs(n)<1000 ? pounds(n) : '£'+(n/1000).toFixed(1)+'k'}
+                    tickMargin={6} stroke="#97B0CE" fontSize={11} axisLine={false} tickLine={false}/>
+                <Tooltip cursor={{stroke:'#A0DFFF50'}} isAnimationActive={false}
+                    contentStyle={{background:'#13253C',borderColor:'#355476',borderRadius:12,fontSize:12}}
+                    itemStyle={{color:'#A0DFFF'}} formatter={(value) => [pounds(Number(value),true),'Net worth']}
+                    labelFormatter={v => dateLabel(Number(v),true)} />
+                <Area type="linear" dataKey="value" fill="url(#worthArea)" fillOpacity={1} strokeWidth={2.4}
+                    stroke="url(#worthTrace)" isAnimationActive={false}
+                    activeDot={{r:4,stroke:'#081321',fill:'#A0DFFF'}}
+                    dot={props => <circle key={props.index} cx={props.cx} cy={props.cy}
+                        fill="#A0DFFF" r={props.index === points.length - 1 ? 3.6 : 0}/>} />
+            </AreaChart>
+        </ResponsiveContainer>
+    );
 }
 
 interface NetWorthCardProps {
-    summary: NetWorthDashboardSummary | null;
-    chartData: ChartDataPoint[];
-    isLoading: boolean;
-    onTimeRangeChange?: (range: string) => void;
-    isPrivacyMode: boolean;
-    onTogglePrivacy: () => void;
+    summary: NetWorthDashboardSummary;
+    chartData: HistoricalDataPoint[];
+    chartMessage: string;
+    range: string;
+    setRange: (range:string) => void;
+    period: Period;
+    setPeriod: (period:Period) => void;
+    hidden: boolean;
+    toggleHidden: () => void;
 }
 
-type MetricMode = 'net_worth' | 'performance';
-
-export function NetWorthCard({
-    summary,
-    chartData,
-    isLoading,
-    onTimeRangeChange,
-    isPrivacyMode,
-    onTogglePrivacy,
-}: NetWorthCardProps) {
-    const [timeRange, setTimeRange] = useState('24H'); // Default
-    const [metricMode, setMetricMode] = useState<MetricMode>('net_worth');
-
-    if (isLoading || !summary) {
-        return <div className="bg-[#0B101B] border border-slate-800 rounded-2xl h-[500px] animate-pulse" />;
-    }
-
-    const formatCurrency = (val: number) => new Intl.NumberFormat('en-GB', {
-        style: 'currency',
-        currency: 'GBP',
-        maximumFractionDigits: 0,
-    }).format(Math.abs(val));
-
-    const formatPercent = (val: number) =>
-        `${val >= 0 ? '+' : ''}${val.toFixed(1)}%`;
-
-    const handleTimeRangeClick = (range: string) => {
-        setTimeRange(range);
-        if (onTimeRangeChange) {
-            onTimeRangeChange(range);
-        }
-    };
-
-    const performance = summary.portfolio_performance;
-    const isPerformanceMode = metricMode === 'performance' && performance != null;
-    const monthAmount = isPerformanceMode ? performance.month.amount : summary.mom_change;
-    const monthPercent = isPerformanceMode ? performance.month.percent : summary.mom_change_percent;
-    const yearAmount = isPerformanceMode ? performance.year.amount : summary.ytd_change;
-    const yearPercent = isPerformanceMode ? performance.year.percent : summary.ytd_change_percent;
-    const renderSignedCurrency = (value: number) => `${value >= 0 ? '+' : '-'}${formatCurrency(value)}`;
+export function NetWorthCard({ summary, chartData, chartMessage, range, setRange, period, setPeriod,
+    hidden, toggleHidden }: NetWorthCardProps) {
+    const [returns, setReturns] = useState(false);
 
     return (
-        <div className="bg-[#0B101B] border border-slate-800 rounded-2xl p-8 flex flex-col h-full relative overflow-hidden">
-            {/* Background Glow Effect - Optional but matches premium look */}
-            <div className="absolute top-0 right-0 w-96 h-96 bg-blue-500/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2 pointer-events-none" />
-
-            {/* Header Section */}
-            <div className="relative z-10 mb-6 flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
+        <section className={s.main} aria-label="Net worth and investment returns">
+            <div className={s.top}>
                 <div>
-                    <div className="flex items-center gap-4 mb-1">
-                        <h1 className={cn("text-5xl font-bold text-white tracking-tight transition-all duration-300", isPrivacyMode ? "blur-md" : "")}>
-                            <CountUp
-                                start={0}
-                                end={summary.total_networth}
-                                duration={2.5}
-                                separator=","
-                                decimals={0}
-                                prefix="£"
-                                preserveValue
-                            />
-                        </h1>
-                        <button
-                            onClick={onTogglePrivacy}
-                            className="p-2 hover:bg-slate-800 rounded-lg transition-colors text-slate-400 hover:text-white"
-                            title={isPrivacyMode ? "Show details" : "Hide details"}
-                        >
-                            <Eye className={cn("w-5 h-5", isPrivacyMode ? "text-blue-500" : "")} />
+                    <div className={s.kicker}>
+                        Net worth
+                        <button type="button" onClick={toggleHidden} aria-label={hidden ? 'Show dashboard values' : 'Hide dashboard values'}>
+                            {hidden ? <EyeOff size={17}/> : <Eye size={17}/>}
                         </button>
                     </div>
-                    <div className="flex items-center gap-2 text-slate-400 text-sm">
-                        <span>Current Net Worth</span>
-                        <span className="text-slate-600">•</span>
-                        <span>Last updated: {format(new Date(), 'HH:mm')}</span>
-                    </div>
+                    <h1>{hidden ? '••••••' : pounds(summary.total_networth)}</h1>
                 </div>
-
-                <div className="flex flex-col items-start gap-3 sm:items-end xl:min-w-[260px]">
-                    <div className="grid w-full grid-cols-2 gap-8 text-left sm:text-right">
-                        <div>
-                            <div className="mb-1 text-xs font-medium uppercase tracking-wider text-slate-500">
-                                This month
-                            </div>
-                            <div className={cn(
-                                'text-lg font-medium transition-all',
-                                monthAmount >= 0 ? 'text-emerald-400' : 'text-rose-400',
-                                isPrivacyMode && 'blur-sm select-none'
-                            )}>
-                                {renderSignedCurrency(monthAmount)}
-                            </div>
-                            <div className={cn(
-                                'text-xs font-medium transition-all',
-                                monthAmount >= 0 ? 'text-emerald-500/80' : 'text-rose-500/80',
-                                isPrivacyMode && 'blur-sm select-none'
-                            )}>
-                                ({formatPercent(monthPercent)})
-                            </div>
-                        </div>
-                        <div>
-                            <div className="mb-1 text-xs font-medium uppercase tracking-wider text-slate-500">
-                                This year
-                            </div>
-                            <div className={cn(
-                                'text-lg font-medium transition-all',
-                                yearAmount >= 0 ? 'text-emerald-400' : 'text-rose-400',
-                                isPrivacyMode && 'blur-sm select-none'
-                            )}>
-                                {renderSignedCurrency(yearAmount)}
-                            </div>
-                            <div className={cn(
-                                'text-xs font-medium transition-all',
-                                yearAmount >= 0 ? 'text-emerald-500/80' : 'text-rose-500/80',
-                                isPrivacyMode && 'blur-sm select-none'
-                            )}>
-                                ({formatPercent(yearPercent)})
-                            </div>
-                        </div>
-                    </div>
-
-                    <div
-                        role="group"
-                        aria-label="Period metric"
-                        className="inline-flex rounded-lg border border-slate-800 bg-slate-950/70 p-0.5"
-                    >
-                        <button
-                            type="button"
-                            aria-pressed={metricMode === 'net_worth'}
-                            onClick={() => setMetricMode('net_worth')}
-                            className={cn(
-                                'rounded-md px-3 py-1 text-[11px] font-semibold transition-all',
-                                metricMode === 'net_worth'
-                                    ? 'bg-slate-700 text-white shadow-sm'
-                                    : 'text-slate-500 hover:text-slate-200'
-                            )}
-                        >
-                            Change
-                        </button>
-                        <button
-                            type="button"
-                            aria-pressed={metricMode === 'performance'}
-                            onClick={() => setMetricMode('performance')}
-                            disabled={!performance}
-                            className={cn(
-                                'rounded-md px-3 py-1 text-[11px] font-semibold transition-all',
-                                metricMode === 'performance'
-                                    ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
-                                    : 'text-slate-500 hover:text-slate-200',
-                                !performance && 'cursor-not-allowed opacity-40'
-                            )}
-                        >
-                            Return
-                        </button>
-                    </div>
+                <div className={s.switch} role="group" aria-label="Comparison" data-return={returns}>
+                    <button type="button" aria-pressed={!returns} onClick={() => setReturns(false)}>Change</button>
+                    <button type="button" aria-pressed={returns} onClick={() => setReturns(true)}>Return</button>
                 </div>
             </div>
-
-            {/* Sub Header & Controls */}
-            <div className="relative z-10 mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h2 className="text-lg font-semibold text-white">Net Worth Growth</h2>
-                    {isPerformanceMode && (
-                        <p className="text-[10px] text-slate-600">Month/year figures exclude recorded cash flows · chart remains net worth</p>
-                    )}
-                </div>
-
-                <div className="flex bg-slate-900/50 p-1 rounded-lg border border-slate-800/50">
-                    {['24H', '1W', '1M', '3M', '6M', '1Y', 'YTD', 'Max'].map((range) => (
-                        <button
-                            key={range}
-                            onClick={() => handleTimeRangeClick(range)}
-                            className={cn(
-                                "px-3 py-1 rounded-md text-xs font-medium transition-all",
-                                timeRange === range
-                                    ? "bg-blue-600 text-white shadow-lg shadow-blue-500/25"
-                                    : "text-slate-400 hover:text-white hover:bg-slate-800"
-                            )}
-                        >
-                            {range}
+            {summary.sync_warning && !hidden && <div className={s.warning} role="status">{summary.sync_warning}</div>}
+            <div className={s.numbers} role="group" aria-label="What changed period">
+                {periods.map(which => {
+                    const metric = dashboardPeriod(summary,which,returns ? 'performance' : 'net_worth');
+                    const money = metric?.amount ?? null;
+                    const rate = metric?.percent ?? null;
+                    return (
+                        <button type="button" key={which} onClick={() => setPeriod(which)} aria-pressed={period === which}>
+                            <span>This {which}{metric?.estimated && ' · est.'}</span>
+                            <div className={s.metrics} key={String(returns)}>
+                                {hidden ? <b>••••</b> : <>
+                                    <b className={tint(returns ? rate : money)}>{returns ? percent(rate) : amount(money)}</b>
+                                    <small className={tint(returns ? money : rate)}>{!metric ? 'Unavailable' : returns ? amount(money) : percent(rate)}</small>
+                                </>}
+                            </div>
                         </button>
+                    );
+                })}
+            </div>
+            <div className={s.graph}>
+                <Chart data={chartData} range={range} hidden={hidden} message={chartMessage} current={summary.total_networth} />
+            </div>
+            <div className={s.history}>
+                <h2>Net worth · GBP</h2>
+                <div role="group" aria-label="Chart range">
+                    {ranges.map(label => (
+                        <button type="button" key={label} aria-pressed={range===label} onClick={() => setRange(label)}>{label}</button>
                     ))}
                 </div>
             </div>
-
-            {/* Chart */}
-            <div className="relative z-10 min-h-[220px] w-full flex-grow 2xl:min-h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={chartData} margin={{ top: 10, right: 0, left: 0, bottom: 0 }}>
-                        <defs>
-                            <linearGradient id="colorValue" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                                <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                            </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-                        <XAxis
-                            dataKey="date"
-                            tickFormatter={(str) => {
-                                const date = new Date(str);
-                                if (timeRange === '24H') return format(date, 'HH:mm');
-                                if (timeRange === '1W') return format(date, 'EEE');
-                                if (['1M', '3M', '6M'].includes(timeRange)) return format(date, 'd MMM');
-                                return format(date, 'MMM yy');
-                            }}
-                            stroke="#475569"
-                            fontSize={11}
-                            tickLine={false}
-                            axisLine={false}
-                            dy={10}
-                        />
-                        <YAxis
-                            orientation="right"
-                            tickFormatter={(val) => isPrivacyMode ? '****' : `£${(val / 1000).toFixed(1)}k`}
-                            stroke="#475569"
-                            fontSize={11}
-                            tickLine={false}
-                            axisLine={false}
-                            domain={['dataMin - 1000', 'dataMax + 1000']}
-                        />
-                        {!isPrivacyMode && (
-                            <Tooltip
-                                contentStyle={{
-                                    backgroundColor: '#0f172a',
-                                    border: '1px solid #1e293b',
-                                    borderRadius: '12px',
-                                    boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)',
-                                    color: '#f8fafc'
-                                }}
-                                itemStyle={{ color: '#60a5fa' }}
-                                formatter={(value: number) => [`£${value.toLocaleString()}`, 'Net Worth']}
-                                labelFormatter={(label) => {
-                                    const date = new Date(label);
-                                    if (timeRange === '24H') {
-                                        return format(date, 'd MMM HH:mm');
-                                    }
-                                    return format(date, 'd MMM yyyy');
-                                }}
-                            />
-                        )}
-                        <Area
-                            type="basis"
-                            dataKey="value"
-                            stroke="#3b82f6"
-                            strokeWidth={3}
-                            fillOpacity={1}
-                            fill="url(#colorValue)"
-                        />
-                    </AreaChart>
-                </ResponsiveContainer>
-            </div>
-
-            {/* Bottom Time Axis Labels (Mocked in Chart but styling wrapper here) */}
-            <div className="flex justify-between text-xs text-slate-600 mt-2 px-2">
-                {/* Recharts handles this via XAxis, just creating space if needed */}
-            </div>
-
-        </div>
+        </section>
     );
 }

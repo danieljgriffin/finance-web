@@ -7,9 +7,8 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     const [queryClient] = useState(() => new QueryClient({
         defaultOptions: {
             queries: {
-                // Determine staling time based on your needs. 
-                // 1 minute is good for "fresh enough" data without constant refetching.
-                staleTime: 60 * 1000,
+                // An edit on another page can change this page's totals.
+                staleTime: 0,
                 // Refetch on window focus ensures data is current when user returns
                 refetchOnWindowFocus: true,
                 // Auto-refresh every 15 minutes (in milliseconds)
