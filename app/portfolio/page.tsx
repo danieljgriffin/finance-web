@@ -3,6 +3,9 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, Investment } from '@/lib/apiClient';
+import type { BankState } from '@/lib/banks';
+import { splitPortfolio } from './portfolioCash';
+import { BankCashSection } from './BankCashSection';
 import { InvestmentPlatformCard } from '@/components/investments/InvestmentPlatformCard';
 import { InvestmentSummaryCard } from '@/components/investments/InvestmentSummaryCard';
 import { EditInvestmentModal } from '@/components/investments/EditInvestmentModal';
@@ -32,10 +35,15 @@ interface PortfolioSummary {
 export default function InvestmentsPage() {
     const queryClient = useQueryClient();
 
-    // 1. Fetch Portfolio Summary (One Shot)
-    const { data, isLoading: isLoadingHoldings, isError, error } = useQuery<PortfolioSummary>({
+    // The bank allocation can load independently without blocking holdings.
+    const { data, isLoading: isLoadingHoldings, isError, error, refetch } = useQuery<PortfolioSummary>({
         queryKey: ['portfolio'],
         queryFn: () => api.fetch<PortfolioSummary>('/holdings/portfolio'),
+        refetchInterval: 30000,
+    });
+    const banks = useQuery({
+        queryKey: ['banks'],
+        queryFn: () => api.fetch<BankState>('/banks'),
         refetchInterval: 30000,
     });
 
@@ -151,6 +159,7 @@ export default function InvestmentsPage() {
         );
     }
 
+    const { brokers, bankCash } = splitPortfolio(data.platforms);
     return (
         <div className="space-y-6">
             <div className="flex justify-between items-center mb-6">
@@ -168,15 +177,14 @@ export default function InvestmentsPage() {
 
             <InvestmentSummaryCard
                 totalPortfolioValue={data.total_value}
-                bankCash={data.platforms.reduce((sum, platform) =>
-                    platform.name.trim().toLowerCase() === 'cash' ? sum + platform.total_value : sum, 0)}
+                bankCash={bankCash}
                 totalInvested={data.total_invested}
                 totalProfit={data.total_pl}
                 totalProfitPercent={data.total_pl_percent}
             />
 
             <div className="space-y-6">
-                {data.platforms.map((platform) => (
+                {brokers.map((platform) => (
                     <InvestmentPlatformCard
                         key={platform.name}
                         platformName={platform.name}
@@ -189,6 +197,8 @@ export default function InvestmentsPage() {
                         onEditPlatform={handleEditPlatform}
                     />
                 ))}
+                <BankCashSection total={bankCash} banks={banks.data} failed={banks.isError}
+                    retry={() => { void refetch(); void banks.refetch(); }} />
             </div>
 
             {/* Modals */}
@@ -196,8 +206,8 @@ export default function InvestmentsPage() {
                 isOpen={isAddModalOpen}
                 onClose={() => setIsAddModalOpen(false)}
                 onSave={handleSaveNewInvestment}
-                existingPlatforms={data.platforms.map((p) => p.name).filter(name => name !== 'Cash')}
-                platformsData={data.platforms.map((p) => ({ name: p.name, investments: p.investments }))}
+                existingPlatforms={brokers.map(p => p.name)}
+                platformsData={brokers.map(p => ({ name: p.name, investments: p.investments }))}
             />
 
             {isEditModalOpen && selectedInvestment && (

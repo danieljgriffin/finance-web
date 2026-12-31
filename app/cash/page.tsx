@@ -3,29 +3,20 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, ArrowRight, Bell, Check, ChevronDown, Clock3, Landmark, Pencil, Plus, X } from 'lucide-react';
+import { ArrowLeftRight, Bell, Check, ChevronDown, Clock3, Landmark, Settings2, Plus, X } from 'lucide-react';
 import { api } from '@/lib/apiClient';
+import {
+  activeBanks as active, bankFields, bankPreview, banksChanged,
+  type Bank, type BankChange as Change, type BankFields, type BankState as State,
+} from '@/lib/banks';
 import s from './cash.module.css';
 
-type Bank = {
-  id: string; name: string; balance: number | null; confirmed: string | null; archived: boolean;
-  rate: number | null; ends: string | null; monthly: number;
-};
-type Change = {
-  id: string; date: string; kind: 'transfer' | 'switch' | 'add' | 'edit' | 'archive' | 'balances';
-  amount: number; from_name: string; to_name: string; accounts: Bank[]; total: number;
-};
-type State = {
-  today: string; revision: number; ready: boolean; mismatch: boolean;
-  accounts: Bank[]; total: number; history: Change[];
-};
 type Save = (payload: Record<string, unknown>) => Promise<void>;
-type Mode = { view: 'balances' | 'transfer' | 'add' | 'edit'; bank?: Bank; source?: Bank };
+type Mode = { view: 'transfer' | 'add' | 'edit'; bank?: Bank; source?: Bank };
 const money = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
 const gbp = (n: number) => money.format(n);
 const date = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const pence = (n: number) => Math.round(n * 100);
-const active = (state: State) => state.accounts.filter(b => !b.archived);
 const fmtDate = (iso: string) => date(iso).replace(/ \d{4}$/, '');
 const changeName = (event: Change) => {
   switch (event.kind) {
@@ -52,58 +43,13 @@ function AccountIcon({ bank }: { bank: Bank }) {
   return <span className={s.bankIcon} aria-hidden>{bank.name.slice(0, 1).toUpperCase()}</span>;
 }
 
-function Balances({ state, save, busy, beforeTransfer }: { state: State; save: Save; busy: boolean; beforeTransfer: boolean }) {
-  const banks = active(state);
-  const [fields, setFields] = useState<Record<string, string>>(() => Object.fromEntries(
-    banks.map(b => [b.id, b.balance == null ? '' : b.balance.toFixed(2)])
-  ));
-  const [confirmed, setConfirmed] = useState(false);
-  const filled = banks.filter(b => fields[b.id] !== '');
-  const entered = filled.reduce((sum, b) => sum + pence(Number(fields[b.id])), 0);
-  const diff = entered - pence(state.total);
-  const complete = filled.length === banks.length;
-  const reconcile = diff !== 0 && !state.ready;
-  function update(id: string, amount: string) {
-    setConfirmed(false);
-    setFields({ ...fields, [id]: amount });
-  }
-  return <form className={s.stack} onSubmit={e => {
-    e.preventDefault();
-    void save({ kind: 'balances', balances: fields, accept_difference: confirmed || state.ready });
-  }}>
-    <div className={s.row}><span className={s.hint}>Saved cash</span><strong>{gbp(state.total)}</strong></div>
-    <p className={s.hint}>{beforeTransfer ?
-      'First confirm your bank balances. If the transfer is already included, no further entry is needed.' :
-      'Enter current balances including any interest already credited.'}</p>
-    <div className={s.pair}>
-      {banks.map(b => <label key={b.id}>{b.name} (£)
-        <input type="number" inputMode="decimal" step="0.01" min="0" required placeholder="0.00"
-          value={fields[b.id]} onChange={e => update(b.id, e.target.value)} />
-        {fields[b.id] === '' && filled.length === banks.length - 1 && diff <= 0 &&
-          <button type="button" className={s.link} onClick={() => update(b.id, (-diff / 100).toFixed(2))}>
-            Use remaining {gbp(-diff / 100)}
-          </button>}
-      </label>)}
-    </div>
-    {complete && <div className={s.preview} aria-live="polite">
-      <div className={s.row}><span>Combined cash</span><strong>{gbp(entered / 100)}</strong></div>
-      <div className={s.row}><span>Net worth change</span><b>{diff > 0 ? '+' : ''}{gbp(diff / 100)}</b></div>
-      {reconcile && <label className={s.confirm}>
-        <input type="checkbox" checked={confirmed} required onChange={e => setConfirmed(e.target.checked)} />
-        Replace the current {gbp(state.total)} with this new total.
-      </label>}
-    </div>}
-    <button className={s.primary} disabled={busy || !complete || (reconcile && !confirmed)}><Check size={17} />Confirm balances</button>
-  </form>;
-}
-
 function Transfer({ state, save, busy, bank, origin }: { state: State; save: Save; busy: boolean; bank?: Bank; origin?: Bank }) {
   const banks = active(state);
   const [target, setTarget] = useState(bank?.id ?? banks[1].id);
   const [source, setSource] = useState(origin && origin.id !== target ? origin.id : banks.find(b => b.id !== target)!.id);
   const src = banks.find(b => b.id === source)!;
   const dst = banks.find(b => b.id === target)!;
-  const [amount, setAmount] = useState(dst.monthly ? String(dst.monthly) : '');
+  const [amount, setAmount] = useState('');
   const [day, setDay] = useState(state.today);
   const enough = pence(Number(amount)) <= pence(src.balance!);
   const earliest = [src.confirmed!, dst.confirmed!].sort().at(-1);
@@ -136,14 +82,13 @@ function Transfer({ state, save, busy, bank, origin }: { state: State; save: Sav
   </form>;
 }
 
-function Details({ state, bank, save, busy }: { state: State; bank?: Bank; save: Save; busy: boolean }) {
+function Details({ state, bank, save, busy, editingBalances }: { state: State; bank?: Bank; save: Save; busy: boolean; editingBalances: boolean }) {
   const banks = active(state);
   const [origin, setOrigin] = useState('');
   const previous = banks.find(b => b.id === origin);
   const [name, setName] = useState(bank?.name ?? '');
   const [ends, setEnds] = useState(bank?.ends ?? '');
   const [rate, setRate] = useState(String(bank?.rate ?? ''));
-  const [monthly, setMonthly] = useState(String(bank?.monthly || ''));
   const [archive, setArchive] = useState(false);
   if (bank && archive) return <div className={s.stack}>
     <p>Archive {bank.name}? Its history will still be available.</p>
@@ -152,67 +97,68 @@ function Details({ state, bank, save, busy }: { state: State; bank?: Bank; save:
   </div>;
   return <form className={s.stack} onSubmit={e => {
     e.preventDefault();
+    // Preserve legacy metadata on edits. Balances and transfers never use the old plan.
     void save({
-      name: name.trim(), rate: rate || null, ends: ends || null, monthly: monthly || 0,
+      name: name.trim(), rate: rate || null, ends: ends || null, monthly: bank?.monthly ?? 0,
       ...(bank ? { kind: 'edit', account_id: bank.id } : { kind: 'add', switch_from: origin || null }),
     });
   }}>
     <label>Account name<input required value={name} maxLength={50} placeholder="Savings account" onChange={e => setName(e.target.value)} /></label>
-    {!bank && <label>Opening funds<select value={origin} onChange={e => {
-      setOrigin(e.target.value);
-      setMonthly(String(banks.find(b => b.id === e.target.value)?.monthly || ''));
-    }}><option value="">Start at £0</option>
-      {state.ready && banks.map(b => <option key={b.id} value={b.id}>Move all from {b.name} · {gbp(b.balance!)}</option>)}
-    </select></label>}
-    <div className={s.pair}>
-      <label>Interest rate (%)<input type="number" inputMode="decimal" placeholder="Optional" step="0.001" min="0" max="100" value={rate} onChange={e => setRate(e.target.value)} /></label>
-      <label>Promotional rate ends<input type="date" value={ends} onChange={e => setEnds(e.target.value)} /></label>
-    </div>
-    {ends && /^\d{4}-\d{2}-\d{2}$/.test(ends) && <Rate ends={ends} today={state.today} />}
-    <label>Planned monthly deposit (£)<input type="number" inputMode="decimal" min="0" step="0.01" value={monthly}
-      placeholder="Optional" onChange={e => setMonthly(e.target.value)} /></label>
-    {previous ? <p className={s.preview}>Record the move of {gbp(previous.balance!)} and archive {previous.name}. Combined cash stays at {gbp(state.total)}.</p> :
-      <p className={s.hint}>Rates and plans are reminders only. Confirm balances separately.</p>}
+    {!bank && state.ready && !editingBalances &&
+      <label>Account setup<select value={origin} onChange={e => setOrigin(e.target.value)}>
+        <option value="">Add a separate account</option>
+        {banks.map(b => <option key={b.id} value={b.id}>Replace {b.name} · {gbp(b.balance!)}</option>)}
+      </select></label>}
+    <p className={s.hint}>{bank ? 'Change your balance on the Cash page. Only include interest once the bank pays it.' :
+      previous ? 'This moves the saved balance and archives the old account.' :
+      'Enter the balance in the new row on the Cash page after you add the account.'}</p>
+    <details className={s.rateOptions} open={bank?.rate != null || !!bank?.ends}>
+      <summary>Interest rate and offer dates (optional)</summary>
+      <div className={s.pair}>
+        <label>Interest rate (%)<input type="number" inputMode="decimal" placeholder="Optional" step="0.001" min="0" max="100" value={rate} onChange={e => setRate(e.target.value)} /></label>
+        <label>Promotional rate ends<input type="date" value={ends} onChange={e => setEnds(e.target.value)} /></label>
+      </div>
+      {ends && /^\d{4}-\d{2}-\d{2}$/.test(ends) && <Rate ends={ends} today={state.today} />}
+    </details>
+    {previous && <p className={s.preview}>Move {gbp(previous.balance!)} from {previous.name}. Total cash stays at {gbp(state.total)}.</p>}
     <button className={s.primary} disabled={busy || !name.trim()}>{bank ? 'Save details' : previous ? 'Record switch' : 'Add account'}</button>
-    {bank?.balance === 0 && banks.length > 1 &&
+    {!editingBalances && bank?.balance === 0 && banks.length > 1 &&
       <button type="button" className={s.link} onClick={() => setArchive(true)}>Archive empty account</button>}
   </form>;
 }
 
-function Editor({ state, mode, close, done }: { state: State; mode: Mode; close: () => void; done: (v: State) => void }) {
+function Editor({ state, mode, close, save, busy, saving, error, editingBalances }: {
+  state: State; mode: Mode; close: () => void; save: Save; busy: boolean; saving: boolean; error: string; editingBalances: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
   }, []);
-  const save: Save = async payload => {
-    if (busy) return;
-    setBusy(true); setError('');
-    try {
-      const result = await fetch('/api/proxy/banks', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision: state.revision, expected_total: state.total, ...payload }),
-      });
-      const body = await result.json();
-      if (!result.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Check the values and try again.');
-      done(body);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save changes.');
-      setBusy(false);
-    }
-  };
-  const labels = { balances: state.ready ? 'Update balances' : 'Split cash', edit: 'Account details', add: 'Add or switch account', transfer: 'Move money' };
-  const beforeTransfer = mode.view === 'transfer' && !state.ready;
-  return <dialog className={s.dialog} ref={dialog} onCancel={e => { e.preventDefault(); if (!busy) close(); }} aria-labelledby="bank-title">
-    <div className={s.row}><h2 id="bank-title">{labels[mode.view]}</h2><button type="button" disabled={busy} className={s.iconBtn} aria-label="Close" onClick={close}><X size={18} /></button></div>
-    {mode.view === 'balances' || beforeTransfer ? <Balances {...{ state, save, busy, beforeTransfer }} /> :
-      mode.view === 'transfer' ? <Transfer {...{ state, save, busy, bank: mode.bank, origin: mode.source }} /> :
-      <Details {...{ state, save, busy, bank: mode.bank }} />}
+  const labels = { edit: 'Account settings', add: 'Add account', transfer: 'Move money' };
+  return <dialog className={s.dialog} ref={dialog} onCancel={e => { e.preventDefault(); if (!saving) close(); }} aria-labelledby="bank-title">
+    <div className={s.row}><h2 id="bank-title">{labels[mode.view]}</h2><button type="button" disabled={saving} className={s.iconBtn} aria-label="Close" onClick={close}><X size={18} /></button></div>
+    {mode.view === 'transfer' ? <Transfer {...{ state, save, busy, bank: mode.bank, origin: mode.source }} /> :
+      <Details {...{ state, save, busy, editingBalances, bank: mode.bank }} />}
     {error && <p role="alert" className={s.warning}>{error}</p>}
   </dialog>;
+}
+
+function History({ data }: { data: State }) {
+  const [showAll, setShowAll] = useState(false);
+  return <section className={s.card}>
+    <div className={s.row}><h2>Cash activity</h2><Clock3 size={18} /></div>
+    {!data.history.length && <p className={s.hint}>Your saved balances and bank transfers will appear here.</p>}
+    <div>{data.history.slice(0, showAll ? undefined : 5).map(event => <details key={event.id} className={s.history}>
+      <summary><span>{changeName(event)}<small>{date(event.date)}</small></span>
+        <b>{event.kind === 'balances' ? gbp(event.total) : event.amount ? gbp(event.amount) : ''}</b><ChevronDown size={16} /></summary>
+      {event.accounts.map(a => <div key={a.id} className={s.row}>
+        <span>{a.name}{a.rate !== null && ' · ' + a.rate + '%'}</span><span>{a.balance !== null ? gbp(a.balance) : '—'}</span>
+      </div>)}
+    </details>)}</div>
+    {data.history.length > 5 && <button className={s.link} onClick={() => setShowAll(!showAll)}>{showAll ? 'Show less' : 'Show all activity'}</button>}
+  </section>;
 }
 
 export default function Cash() {
@@ -220,103 +166,187 @@ export default function Cash() {
 }
 
 function CashScreen() {
-  const query = useQueryClient();
   const params = useSearchParams();
-  const fromMove = params.get('move') === '1';
+  const move = params.get('move') === '1';
   const from = Number(params.get('from') ?? -1);
   const to = Number(params.get('to') ?? -1);
   const { data, isError, refetch, isFetching } = useQuery({
-    queryKey: ['banks'], queryFn: () => api.fetch<State>('/banks'), refetchOnMount: 'always',
+    queryKey: ['banks'], queryFn: ({signal}) => api.fetch<State>('/banks', {signal}), refetchOnMount: 'always',
   });
-  if (isError) return <div role="alert">Cash is unavailable. <button type="button" onClick={() => refetch()}>Retry</button></div>;
-  if (!data || (fromMove && isFetching)) return <div className={s.shell}>Loading cash…</div>;
-  return <CashPanel data={data} fromMove={fromMove} from={from} to={to} refetch={() => void refetch()} done={result => {
-    query.setQueryData(['banks'], result);
-    void query.invalidateQueries({ predicate: q => q.queryKey[0] !== 'banks' });
-  }} />;
+  if (!data && isError) return <div role="alert">Cash is unavailable. <button type="button" onClick={() => refetch()}>Retry</button></div>;
+  if (!data || (move && isFetching && !isError)) return <div className={s.shell}>Loading cash…</div>;
+  return <CashPanel latest={data} move={move} from={from} to={to} failed={isError}
+    reload={async () => (await refetch()).isSuccess} />;
 }
 
-function CashPanel({ data, fromMove, from, to, refetch, done }: {
-  data: State; fromMove: boolean; from: number; to: number; refetch: () => void; done: (value: State) => void;
+type Draft = { base: State; fields: BankFields; confirmed: boolean };
+
+function CashPanel({ latest, move, from, to, reload, failed }: {
+  latest: State; move: boolean; from: number; to: number; reload: () => Promise<boolean>; failed: boolean;
 }) {
-  const banks = active(data);
-  const [editor, setEditor] = useState<{ mode: Mode; state: State } | null>(() =>
-    fromMove ? {
-      mode: banks.length < 2 ? { view: 'add' } : { view: 'transfer', bank: banks[to], source: banks[from] },
-      state: data,
-    } : null
-  );
-  const [notice, setNotice] = useState('');
-  const [showAll, setShowAll] = useState(false);
+  const query = useQueryClient();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editor, setEditor] = useState<{ mode: Mode; state: State } | null>(() => {
+    if (!move) return null;
+    const banks = active(latest);
+    if (banks.length < 2) return { mode: { view: 'add' }, state: latest };
+    return latest.ready ? {mode: {view: 'transfer', bank: banks[to], source: banks[from]}, state: latest} : null;
+  });
+  const [notice, setNotice] = useState(move && !latest.ready ?
+    'Enter your current balances first. If they already include the transfer, you’re done.' : '');
+  const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inflight = useRef(false);
+  const state = draft?.base ?? latest;
+  const banks = active(state);
+  const fields = draft?.fields ?? bankFields(state);
+  const preview = bankPreview(state, fields);
+  const changed = conflict || banksChanged(editor?.state ?? state, latest);
+  const locked = busy || changed || failed;
+  const proposed = draft !== null && preview.complete;
+  const remaining = preview.missing.length === 1 && !preview.invalid.length && preview.difference <= 0;
+  const needsCheck = preview.needsConfirmation && !draft?.confirmed;
+
   useEffect(() => {
-    if (fromMove) window.history.replaceState(null, '', '/cash');
-  }, [fromMove]);
-  const plans = banks.filter(b => b.monthly || b.ends || b.rate !== null);
+    if (move) window.history.replaceState(window.history.state, '', '/cash');
+  }, [move]);
+
+  function update(id: string, value: string) {
+    setError(''); setNotice('');
+    setDraft({base: state, fields: {...fields, [id]: value}, confirmed: false});
+  }
   function open(view: Mode['view'], bank?: Bank) {
-    setNotice('');
-    setEditor({ mode: { view, bank }, state: data });
+    setError(''); setNotice('');
+    setEditor({mode:{view, bank}, state});
   }
-  function finish(result: State) {
-    done(result);
+  function close() {
     setEditor(null);
-    setNotice(changeName(result.history[0]) + ' · Saved');
+    setError('');
   }
+  async function discard() {
+    if ((changed || failed) && !await reload()) {
+      setError('Could not refresh bank balances. Please try again.'); return;
+    }
+    setConflict(false); setDraft(null); setError(''); setNotice('');
+  }
+
+  const save: Save = async payload => {
+    if (locked || inflight.current) return;
+    inflight.current = true;
+    setBusy(true); setError(''); setNotice('');
+    const base = editor?.state ?? state;
+    try {
+      const result = await fetch('/api/proxy/banks', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: base.revision, expected_total: base.total, ...payload }),
+      });
+      if (result.status === 401) { window.location.replace('/sign-in'); return; }
+      if (result.status === 409) { setConflict(true); close(); return; }
+      const body = await result.json();
+      if (!result.ok) {
+        setError(typeof body.detail === 'string' ? body.detail : 'Check the values and try again.');
+        return;
+      }
+      const saved: State = body;
+      const event = saved.history[0];
+      await query.cancelQueries({queryKey:['banks']});
+      query.setQueryData(['banks'], saved);
+      void query.invalidateQueries({ predicate: q => q.queryKey[0] !== 'banks' });
+      close();
+      // Adding a bank creates a zero-balance row. Keep unsaved typing local
+      // until all balances can be saved in one request against the new revision.
+      if (event.kind === 'add') {
+        const added = active(saved).find(bank => !base.accounts.some(previous => previous.id === bank.id));
+        if (added) {
+          setDraft({base:saved, fields:{...fields, [added.id]:''}, confirmed:false});
+          setNotice(added.name + ' added. Enter its current balance.');
+          requestAnimationFrame(() => document.getElementById('balance-' + added.id)?.focus());
+          return;
+        }
+      }
+      setDraft(event.kind === 'edit' && draft ? {...draft, base:saved} : null);
+      setNotice(event.kind === 'balances' ? 'Balances saved' : changeName(event));
+    } catch {
+      setError('Could not confirm the save. Check Cash activity before trying again.');
+    } finally {
+      inflight.current = false;
+      setBusy(false);
+    }
+  };
+  const warning = changed ? 'Cash changed elsewhere. Reload the saved balances before editing.' :
+    failed ? 'Couldn’t refresh your balances. Check your connection.' : error;
   return <div className={s.shell}>
     <header className={s.row}>
       <h1>Cash</h1>
-      <button className={s.secondary} onClick={() => open('add')}><Plus size={17} />Add or switch account</button>
+      <button className={s.secondary} disabled={locked} onClick={() => open('add')}><Plus size={17} />Add account</button>
     </header>
-    {notice && <p className={s.note} role="status"><Check size={17} />{notice}</p>}
     <div className={s.grid}>
-      <section className={s.hero}>
-        <div className={s.row}><span className={s.kicker}>Bank balances</span><span className={s.manual}><Landmark size={15} /> Manual</span></div>
-        <p className={s.total}>{gbp(data.total)}</p>
-        {data.mismatch ? <p className={s.warning}>Cash changed in Portfolio. Confirm the split again to reconcile these balances.</p>
-          : !data.ready ? <p className={s.hint}>Your saved total covers all banks. Split it once to track each account.</p> :
-            <div className={s.meter} aria-hidden>{banks.map(b => <i key={b.id} style={{ flexGrow: b.balance! }} />)}</div>}
+      <form className={s.hero} onSubmit={e => {
+        e.preventDefault();
+        if (!preview.complete || needsCheck || !draft) return;
+        void save({kind:'balances', balances:preview.balances, accept_difference:state.ready || draft.confirmed});
+      }}>
+        <div className={s.row}>
+          <span className={s.kicker}>{proposed ? 'New total cash' : 'Total cash'}</span>
+          <span className={s.manual}><Landmark size={15} />{banks.length} {banks.length === 1 ? 'account' : 'accounts'}</span>
+        </div>
+        <p className={s.total} aria-live="polite">{gbp(proposed ? preview.entered / 100 : state.total)}</p>
+        {state.mismatch ? <p className={s.warning}>The saved balances no longer match total cash. Check each bank before saving.</p> :
+          <p className={s.hint}>Enter the current balance shown by each bank, including any interest already paid.</p>}
+        {preview.complete && preview.entered > 0 && <div className={s.meter} aria-hidden>
+          {banks.map(bank => <i key={bank.id} style={{flexGrow:Number(preview.balances[bank.id])}} />)}
+        </div>}
         <div className={s.rows}>
-          {banks.map(b => <button key={b.id} className={s.account} onClick={() => open('edit', b)} aria-label={'Edit ' + b.name + ' details'}>
-            <AccountIcon bank={b} /><span className={s.bankName}>{b.name}
-              <small>{b.confirmed ? 'Checked ' + fmtDate(b.confirmed) : 'Awaiting split'}</small>
-            </span>
-            <b>{b.balance === null ? '—' : gbp(b.balance)}</b><Pencil size={15} />
-          </button>)}
+          {banks.map(bank => {
+            const invalid = preview.invalid.includes(bank.id);
+            const id = 'balance-' + bank.id;
+            return <div key={bank.id} className={s.bankRow}>
+              <div className={s.account}>
+                <AccountIcon bank={bank}/>
+                <label htmlFor={id} className={s.bankName}>{bank.name}
+                  <small>{[bank.rate != null ? bank.rate + '% interest' : '', bank.confirmed ? 'Checked ' + fmtDate(bank.confirmed) : ''].filter(Boolean).join(' · ')}</small>
+                </label>
+                <div className={s.field}>
+                  <span aria-hidden>£</span>
+                  <input id={id} aria-label={bank.name + ' balance (£)'} placeholder="Balance" type="text" inputMode="decimal"
+                    autoComplete="off" required value={fields[bank.id]} disabled={busy}
+                    aria-invalid={invalid} aria-describedby={invalid ? id+'-error' : undefined}
+                    onFocus={e => e.currentTarget.select()} onChange={e => update(bank.id, e.target.value)}/>
+                </div>
+                <button type="button" disabled={locked} className={s.iconBtn} aria-label={bank.name + ' settings'} onClick={() => open('edit',bank)}>
+                  <Settings2 size={17}/>
+                </button>
+              </div>
+              {invalid && <p id={id+'-error'} className={s.warning}>Enter a positive balance or zero, with up to two decimal places.</p>}
+              {remaining && preview.missing[0] === bank.id &&
+                <button type="button" className={s.link} disabled={locked} onClick={() => update(bank.id, (-preview.difference / 100).toFixed(2))}>
+                  Use remaining {gbp(-preview.difference / 100)}
+                </button>}
+              {bank.ends && <Rate ends={bank.ends} today={latest.today}/>}
+            </div>;
+          })}
         </div>
+        {proposed && <div className={s.preview}>
+          <div className={s.row}><span>Saved cash</span><b>{gbp(state.total)}</b></div>
+          <div className={s.row}><span>Net worth change</span><strong>{preview.difference > 0 ? '+' : ''}{gbp(preview.difference / 100)}</strong></div>
+          {preview.needsConfirmation && <label className={s.confirm}>
+            <input type="checkbox" required disabled={locked} checked={!!draft?.confirmed}
+              onChange={e => setDraft({...draft, confirmed:e.target.checked})}/>
+            Replace the saved total with {gbp(preview.entered / 100)}.
+          </label>}
+        </div>}
+        {!editor && warning && <p role="alert" className={s.warning}>{warning}</p>}
+        {notice && <p className={s.note} role="status"><Check size={17}/>{notice}</p>}
         <div className={s.buttons}>
-          <button className={s.primary} onClick={() => open('balances')}>{data.ready ? 'Update balances' : data.mismatch ? 'Reconcile balances' : 'Split cash'}<ArrowRight size={17} /></button>
-          {banks.length > 1 && <button className={s.secondary} onClick={() => open('transfer')}><ArrowLeftRight size={16} />Move money</button>}
+          <button className={s.primary} disabled={locked || !proposed || needsCheck}><Check size={17}/>{busy && !editor ? 'Saving…' : 'Save balances'}</button>
+          {(draft || changed || failed) ?
+            <button type="button" className={s.secondary} disabled={busy} onClick={discard}>{changed || failed ? 'Reload saved balances' : 'Cancel'}</button> :
+            state.ready && banks.length > 1 && <button type="button" className={s.secondary} disabled={locked} onClick={() => open('transfer')}><ArrowLeftRight size={16}/>Move money</button>}
         </div>
-      </section>
-      <div className={s.plans}>
-        {plans.length === 0 && <section className={s.card}><h2>Savings</h2><p className={s.hint}>Choose a bank to set a rate or monthly savings plan.</p></section>}
-        {plans.map(b => <section key={b.id} className={s.card}>
-          <div className={s.row}><h2>{/savings/i.test(b.name) ? b.name : b.name + ' savings'}</h2><button className={s.iconBtn} aria-label={'Edit ' + b.name + ' savings details'} onClick={() => open('edit', b)}><Pencil size={16} /></button></div>
-          <div className={s.stats}>
-            <div><span>Interest rate</span><b>{b.rate === null ? '—' : b.rate + '%'}</b></div>
-            <div><span>Monthly plan</span><b>{b.monthly ? gbp(b.monthly) : '—'}</b></div>
-          </div>
-          {b.ends && <Rate today={data.today} ends={b.ends} />}
-          <button className={s.link} onClick={() => open('edit', b)}>
-            <Bell size={15} />{b.ends ? 'Offer ends ' + date(b.ends) : 'Set promotional end date'}
-          </button>
-          <p className={s.hint}>Rates never increase the balance automatically. Confirm interest once it lands.</p>
-          {data.ready && !!b.monthly && banks.length > 1 &&
-            <button className={s.secondary} onClick={() => open('transfer', b)}>Record {gbp(b.monthly)} transfer</button>}
-        </section>)}
-      </div>
+      </form>
+      <History data={latest} />
     </div>
-    <section className={s.card}>
-      <div className={s.row}><h2>Cash activity</h2><Clock3 size={18} /></div>
-      {!data.history.length && <p className={s.hint}>Balance checks, transfers and account switches will appear here.</p>}
-      <div>{data.history.slice(0, showAll ? undefined : 5).map(event => <details key={event.id} className={s.history}>
-        <summary><span>{changeName(event)}<small>{date(event.date)}</small></span>
-          <b>{event.kind === 'balances' ? gbp(event.total) : event.amount ? gbp(event.amount) : ''}</b><ChevronDown size={16} /></summary>
-        {event.accounts.map(a => <div key={a.id} className={s.row}>
-          <span>{a.name}{a.rate !== null && ' · ' + a.rate + '%'}</span><span>{a.balance !== null ? gbp(a.balance) : '—'}</span>
-        </div>)}
-      </details>)}</div>
-      {data.history.length > 5 && <button className={s.link} onClick={() => setShowAll(!showAll)}>{showAll ? 'Show less' : 'Show all activity'}</button>}
-    </section>
-    {editor && <Editor {...editor} close={() => {setEditor(null); void refetch();}} done={finish} />}
+    {editor && <Editor {...editor} close={close} save={save} busy={locked} saving={busy} error={warning} editingBalances={!!draft}/>}
   </div>;
 }
