@@ -59,12 +59,12 @@ export function TargetSettings() {
     );
 }
 
-function GaugeFace({ value, target, caption, hidden, hasTarget }: {
-    value: number | null; target: number; caption: string; hidden: boolean; hasTarget: boolean;
+function GaugeFace({ value, target, caption, hasTarget }: {
+    value: number | null; target: number; caption: string; hasTarget: boolean;
 }) {
     const id = useId().replaceAll(':','');
     const { rate, blue, red, ceiling } = returnScale(value, target);
-    const label = hidden ? '••••' : rate == null ? '—' : rate.toFixed(2) + '%';
+    const label = rate == null ? '—' : rate.toFixed(2) + '%';
     const angle = (i: number) => -139 + 278 * i / REDLINE_BARS;
 
     return (
@@ -117,18 +117,18 @@ function GaugeFace({ value, target, caption, hidden, hasTarget }: {
     );
 }
 
-export function ReturnDial({ year, privateMode = false }: {
-    year?: PortfolioPerformancePeriod; privateMode?: boolean;
+export function ReturnDial({ year }: {
+    year?: PortfolioPerformancePeriod;
 }) {
     const target = useTarget();
-    const value = privateMode || year?.status === 'unavailable' ? null : year?.percent ?? null;
-    const caption = privateMode ? 'Hidden' : value == null ? 'Unavailable'
+    const value = year?.status === 'unavailable' ? null : year?.percent ?? null;
+    const caption = value == null ? 'Unavailable'
         : year?.status === 'estimated' ? 'YTD · est.' : 'Year to date';
 
     return (
         <section className={s.instrument} aria-label="Annual investment return">
             <div className={s.dialTitle}>Annual return</div>
-            <GaugeFace value={value} caption={caption} hidden={privateMode} target={target.data?.percent ?? DEFAULT_TARGET}
+            <GaugeFace value={value} caption={caption} target={target.data?.percent ?? DEFAULT_TARGET}
                 hasTarget={!!target.data} />
             <span className={s.threshold}>{target.data ? <><i/> {target.data.percent}% target</>
                 : target.isError ? 'Target unavailable' : 'Loading target…'}</span>

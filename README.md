@@ -25,7 +25,7 @@ Keep local demo flags unset on Render. Never put credentials in NEXT_PUBLIC vari
 
 | Screen | Implementation and behaviour |
 | --- | --- |
-| / | [Dashboard](app/page.tsx), [metric selection](lib/portfolioMetrics.ts), [reconciliation and dial](lib/worth.ts). Change is raw net worth movement. Return is portfolio performance after external flows. The graph always charts net worth. Account rows show monthly balance change. |
+| / | [Page](app/page.tsx), [dashboard controls](components/dashboard/Dashboard.tsx), [metric selection](lib/portfolioMetrics.ts), [reconciliation and dial](lib/worth.ts). Change is raw net worth movement. Return is portfolio performance after external flows. The chart opens on 24H and the reporting period opens on This month. |
 | /portfolio | [Holdings](app/portfolio/page.tsx), [cost conversion](lib/investmentCost.ts), [broker cash](components/investments/OrderCash.tsx). Mobile shows investments and broker cash, then bank cash and net worth. Desktop's total includes bank cash. Open profit compares held positions with their cost. Cash does not generate open profit. |
 | /tracker | [Payday, investments and transfers](components/tracker/Activity.tsx), [account routing](lib/trackerActions.ts), [yearly table](app/tracker/page.tsx), [income overview](components/tracker/IncomeInvestmentTable.tsx). An activity records a dated movement. Observed balances are updated separately. |
 | /cash | [Bank balances and savings](app/cash/page.tsx). Split the existing combined amount once. Interest rate and monthly plan are reminders. Record actual credited interest with the confirmed bank balance. |
@@ -35,6 +35,19 @@ Keep local demo flags unset on Render. Never put credentials in NEXT_PUBLIC vari
 Reporting dates use Europe/London. Historical reporting through 2026 is retained. Starting 1 January 2027 the API checks the prior close, daily observations and dated contributions and withdrawals. Investment result in pounds equals ending portfolio value less opening portfolio value, less deposits, plus withdrawals. The API compounds daily return factors. The frontend displays the supplied status and reason codes, including unavailable percentages where the pound result remains known. It computes other net change as net worth change less investment result using rounded pennies. This residual can include retained pay, spending, bank interest and corrections.
 
 For unsettled InvestEngine or HL orders, record funding once on the broker credit date and put the credited amount in **Awaiting shares**. Confirm the sending bank balance separately. Once orders fill, update holdings and reduce the waiting amount by the amount converted. Other broker cash excludes all waiting cash. Never add the same contribution a second time. Sales left with a broker and direct broker-to-broker transfers are internal to investment performance. A payment to a bank is a withdrawal.
+
+## Dashboard controls
+
+- **This month / This year** selects one reporting period for both **What changed** and **Net worth breakdown**. The upper cards and the dropdown update the same state. The API supplies month_change_amount, month_change_percent, year_change_amount and year_change_percent for each account. The matching availability flag must allow the comparison. An unavailable period stays blank, and a zero opening balance can have a pound change without a meaningful percentage. Account changes include cash movements.
+- **Change / Return** switches the upper cards between net worth movement and portfolio performance after funding. The annual dial always shows the year’s portfolio return. Choosing a range on the graph changes only the net worth history shown.
+- **Hide balances** masks dashboard net worth, account balances, opening and current portfolio totals, and goal amounts. The chart and its tooltip use pound changes from the first displayed observation. Gains, returns, net changes, allocation percentages and progress remain visible. The host-only `worth-mask` preference remembers the switch for up to a year in each browser or phone separately. This is a visual control. Authenticated responses still contain the underlying financial data and changes can reveal approximate balances. Other screens and Home Screen widgets are independent.
+
+### Dashboard startup
+
+The server validates the web session before requesting the dashboard summary and 24-hour graph in parallel. All data is request-scoped, private and uncached. The first HTML response includes the balances or masked view and a lightweight chart if available. The [interactive chart](components/dashboard/InteractiveChart.tsx) loads separately for hover and touch support. Only dates and values from the graph are sent in that first response. The API token stays on the server.
+
+Preloading has a 1.2-second timeout per call. Once the summary is ready, the server waits up to 115 ms for the chart. Missing reads retry in the browser via the authenticated proxy. React Query treats fresh results as current for three seconds to avoid duplicating the server request on mount. Goals and the annual target load independently. For slow startup, compare time to the first page response, the API summary and chart timings, then the JS bundle and proxy calls. Check the sign-in redirect and private cache headers before investigating incorrect first paint. The smoke test covers both masked and unmasked responses.
+- [Control tests](lib/dashboardControls.test.mjs) cover reporting defaults, account comparisons, unavailable periods and private chart data. Troubleshoot differences by checking the selected period and comparing the matching API fields before reviewing the graph range.
 
 ## iPhone integration
 

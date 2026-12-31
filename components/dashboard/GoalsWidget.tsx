@@ -6,7 +6,7 @@ import { ArrowUpRight, CheckCircle } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, type Goal } from '@/lib/apiClient';
-import { pounds, primaryFirst } from '@/lib/worth';
+import { balanceLabel, primaryFirst } from '@/lib/worth';
 import { reportingDate } from '@/lib/portfolioMetrics';
 import s from './Dashboard.module.css';
 
@@ -52,28 +52,26 @@ export function GoalsWidget({ goals, netWorth, loading, error, hidden }: {
     return (
         <section className={s.inset}>
             {heading}
-            {hidden ? <div className={s.milestone}>••••</div> : <>
-                <div className={s.milestone}>
-                    <b>{pounds(goal.target_amount)}</b><span>{progress.toFixed(1)}%</span>
-                </div>
-                <div className={s.track}><span style={{ width: progress+'%' }}/></div>
-                <div className={s.deadline}>
-                    <span>{remaining <= 0 ? 'Target reached' : pounds(remaining)+' to go'}</span>
-                    <span>{displayDate(goal.target_date)}</span>
-                </div>
-                {remaining <= 0 ?
-                    <button className={s.action} disabled={busy} onClick={markComplete}>
-                        <CheckCircle size={15}/>{busy ? 'Completing…' : 'Complete goal'}
-                    </button>
-                    : <div className={s.note}>{days < 0 ? 'Target date passed' : days === 0 ? 'Due today' : days+' day'+(days === 1 ? '' : 's')+' remaining'}</div>}
-                {failed && <p role="alert" className={s.loss}>Could not complete goal.</p>}
-                {upcoming.length > 0 && <details className={s.upcoming}>
-                    <summary>Upcoming goals</summary>
-                    {upcoming.map(g => <div key={g.id} className={s.deadline}>
-                        <span>{pounds(g.target_amount)}</span><span>{displayDate(g.target_date)}</span>
-                    </div>)}
-                </details>}
-            </>}
+            <div className={s.milestone}>
+                <b>{balanceLabel(goal.target_amount, hidden)}</b><span>{progress.toFixed(1)}%</span>
+            </div>
+            <div className={s.track}><span style={{ width: progress+'%' }}/></div>
+            <div className={s.deadline}>
+                <span>{remaining <= 0 ? 'Target reached' : balanceLabel(remaining, hidden)+' to go'}</span>
+                <span>{displayDate(goal.target_date)}</span>
+            </div>
+            {remaining <= 0 ?
+                <button className={s.action} disabled={busy} onClick={markComplete}>
+                    <CheckCircle size={15}/>{busy ? 'Completing…' : 'Complete goal'}
+                </button>
+                : <div className={s.note}>{days < 0 ? 'Target date passed' : days === 0 ? 'Due today' : days+' day'+(days === 1 ? '' : 's')+' remaining'}</div>}
+            {failed && <p role="alert" className={s.loss}>Could not complete goal.</p>}
+            {upcoming.length > 0 && <details className={s.upcoming}>
+                <summary>Upcoming goals</summary>
+                {upcoming.map(g => <div key={g.id} className={s.deadline}>
+                    <span>{balanceLabel(g.target_amount, hidden)}</span><span>{displayDate(g.target_date)}</span>
+                </div>)}
+            </details>}
         </section>
     );
 }

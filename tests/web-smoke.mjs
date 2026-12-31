@@ -25,6 +25,17 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
         calls.push(req.method + ' ' + req.url);
         if (req.method === 'DELETE') return res.writeHead(204).end();
         res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/net-worth/dashboard-summary') {
+            return res.end(JSON.stringify({
+                total_networth:12450, mom_change:125, mom_change_percent:1.01, ytd_change:2450, ytd_change_percent:24.5,
+                month_change_available:true, year_change_available:true, platform_breakdown:{Test:12450},
+                platforms:[{platform:'Test', value:12450, month_change_amount:125, month_change_percent:1.01,
+                    year_change_amount:2450,year_change_percent:24.5}],
+            }));
+        }
+        if (req.url === '/net-worth/graph-data?period=24H') {
+            return res.end(JSON.stringify([{date:'2026-12-31T12:00:00',value:12345,platform_breakdown:{omitThis:12345}}]));
+        }
         res.end(JSON.stringify({percent: 10}));
     });
     const apiPort = await listen(backend);
@@ -57,6 +68,7 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
     assert.match(login, /action="\/api\/sign-in"/);
     assert.doesNotMatch(login, /class="worth-nav"/);
     assert.equal((await call('/api/proxy/goals')).status, 401);
+    assert.deepEqual(calls, [], 'no financial reads before authentication');
     const session = await call('/api/sign-in',{origin},'POST',new URLSearchParams({password}));
     assert.equal(session.status, 303);
     const cookie = session.headers.get('set-cookie').split(';')[0];
@@ -72,7 +84,26 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
         assert.match(html, /action="\/api\/sign-out"/);
         assert.doesNotMatch(html, /Local preview|WorthSimulator|Axiom Wealth/i);
         assert.ok(!html.includes(serverKey) && !html.includes(password));
+        if (path === '/') {
+            assert.match(page.headers.get('cache-control'), /no-store/);
+            assert.match(html,/£12,450/);
+            assert.match(html,/\+£125/);
+            assert.match(html,/aria-pressed="true"[^>]*>24H/);
+            assert.match(html.replaceAll('<!-- -->',''),/aria-pressed="true"><span>This month/);
+            assert.doesNotMatch(html,/Loading your dashboard|omitThis/);
+        }
     }
+    const masked = await call('/',{cookie:cookie+'; worth-mask=1','User-Agent':'WorthPhone'});
+    const maskedHtml = await masked.text();
+    assert.match(maskedHtml,/Show balances/);
+    assert.doesNotMatch(maskedHtml,/£12,450|omitThis/);
+    assert.match(maskedHtml,/\+£125/);
+    assert.match(maskedHtml,/\+£2,450/);
+    assert.match(maskedHtml,/What changed/);
+    assert.deepEqual(calls.splice(0).sort(), [
+        'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H',
+        'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H'
+    ].sort());
     const phone = await call('/portfolio', {cookie, 'User-Agent':'WorthPhone'});
     const phoneHtml = await phone.text();
     assert.match(phoneHtml, /worth:\/\/widgets/);

@@ -1,55 +1,59 @@
-'use client';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import Dashboard from '@/components/dashboard/Dashboard';
+import { DEFAULT_RANGE } from '@/lib/worth';
+import { sessionCookie, usesLocalAccess, validWebSession } from '@/lib/webAccess';
+import type { HistoricalDataPoint, NetWorthDashboardSummary } from '@/lib/apiClient';
 
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/apiClient';
-import { NetWorthCard } from '@/components/dashboard/NetWorthCard';
-import { PlatformBreakdown } from '@/components/dashboard/PlatformBreakdown';
-import { GoalsWidget } from '@/components/dashboard/GoalsWidget';
-import { ReturnDial } from '@/components/dashboard/ReturnDial';
-import { Attribution } from '@/components/dashboard/Attribution';
-import type { Period } from '@/lib/worth';
-import s from '@/components/dashboard/Dashboard.module.css';
+// Start the two critical reads during the original page request. Never share a
+// QueryClient between requests, put owner data in a public cache or follow an
+// upstream redirect with credentials. The browser can retry either missing read.
+async function preloadDashboard() {
+    const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const local = usesLocalAccess();
+    const base = process.env.FINANCE_API_BASE_URL ?? (local ? 'http://127.0.0.1:8000' : undefined);
+    const key = process.env.PERSONAL_API_TOKEN ?? (local ? 'dev-token-123' : undefined);
+    if (!base || !key) return dehydrate(client);
+    async function read<T>(path: string): Promise<T> {
+        const result = await fetch(base!.replace(/\/+$/, '') + path, {
+            headers:{Authorization:'Bearer ' + key}, redirect:'error', cache:'no-store',
+            signal:AbortSignal.timeout(1200),
+        });
+        if (!result.ok) throw new Error('Dashboard data unavailable');
+        return result.json();
+    }
 
-export default function Dashboard() {
-    const [range, setRange] = useState('YTD');
-    const [period, setPeriod] = useState<Period>('year');
-    const [hidden, setHidden] = useState(false);
-    const summary = useQuery({
-        queryKey: ['dashboardSummary'], queryFn: () => api.getDashboardSummary(), refetchInterval: 30000, refetchOnMount: 'always',
+    const summary = client.prefetchQuery({
+        queryKey:['dashboardSummary'],
+        queryFn:async () => {
+            const data = await read<NetWorthDashboardSummary>('/net-worth/dashboard-summary');
+            if (!Number.isFinite(data?.total_networth) || !Array.isArray(data?.platforms)) {
+                throw new Error('Incomplete dashboard summary');
+            }
+            return data;
+        },
     });
-    const goals = useQuery({ queryKey: ['goals'], queryFn: () => api.getGoals(), refetchInterval: 60000, refetchOnMount: 'always' });
-    const chart = useQuery({
-        queryKey: ['chart', range], queryFn: () => api.getGraphData(range), refetchInterval: range === '24H' ? 60000 : 300000,
+    const chart = client.prefetchQuery({
+        queryKey:['chart', DEFAULT_RANGE],
+        queryFn:async () => {
+            const data = await read<HistoricalDataPoint[]>('/net-worth/graph-data?period=' + DEFAULT_RANGE);
+            // Omit hundreds of redundant account breakdowns from the startup HTML.
+            return data.map(({date,value}) => ({date,value}));
+        },
     });
+    // History is secondary. Give it a short grace period if balances finish first.
+    await summary;
+    await Promise.race([chart, new Promise(resolve => setTimeout(resolve, 115))]);
+    return dehydrate(client);
+}
 
-    if (!summary.data) return summary.isError ? (
-        <section role="alert" className="py-12 text-center">
-            <p>Could not load your dashboard.</p>
-            <button type="button" className="mt-4 text-blue-300" onClick={() => summary.refetch()}>Try again</button>
-        </section>
-    ) : <div role="status" className="py-20 text-center text-slate-400">Loading your dashboard…</div>;
-
+export default async function Home() {
+    const jar = await cookies();
+    if (!validWebSession(jar.get(sessionCookie)?.value)) redirect('/sign-in');
     return (
-        <div className={s.container}>
-            {summary.isError && <div className={s.warning} role="status">Refresh failed. Showing the last available balances.</div>}
-            <div className={s.board}>
-                <NetWorthCard
-                    summary={summary.data}
-                    chartData={chart.data ?? []}
-                    chartMessage={chart.isLoading ? 'Loading history…' : chart.isError ? 'History unavailable.' : 'No snapshots for this period.'}
-                    range={range} setRange={setRange}
-                    period={period} setPeriod={setPeriod}
-                    hidden={hidden} toggleHidden={() => setHidden(h => !h)}
-                />
-                <ReturnDial key={String(hidden)} year={summary.data.portfolio_performance?.year} privateMode={hidden}/>
-                <PlatformBreakdown summary={summary.data} hidden={hidden}/>
-                <div className={s.explain}>
-                    <GoalsWidget goals={goals.data ?? []} netWorth={summary.data.total_networth}
-                        loading={goals.isLoading} error={goals.isError} hidden={hidden}/>
-                    <Attribution summary={summary.data} period={period} setPeriod={setPeriod} hidden={hidden}/>
-                </div>
-            </div>
-        </div>
+        <HydrationBoundary state={await preloadDashboard()}>
+            <Dashboard initiallyHidden={jar.get('worth-mask')?.value === '1'}/>
+        </HydrationBoundary>
     );
 }

@@ -62,8 +62,12 @@ function checkedPayload(value: string, context: string) {
     return timingSafeEqual(signature(payload, configured, context), Buffer.from(proof, "hex")) ? payload : null;
 }
 
+export function validWebSession(value?: string) {
+    return usesLocalAccess() || !!checkedPayload(value ?? "", webContext);
+}
+
 export function canAccessWeb(request: NextRequest) {
-    return usesLocalAccess() || !!checkedPayload(request.cookies.get(sessionCookie)?.value ?? "", webContext);
+    return validWebSession(request.cookies.get(sessionCookie)?.value);
 }
 
 // The phone keeps the full session in WebKit. The WidgetKit extension can

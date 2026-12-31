@@ -56,6 +56,31 @@ export function primaryFirst(goals: Goal[], netWorth = 0, today = '') {
 }
 
 export type Period = 'month' | 'year';
+export const DEFAULT_PERIOD: Period = 'month';
+export const DEFAULT_RANGE = '24H';
+
+// The graph range does not determine the reporting period. Each platform
+// uses its own opening value and the same period as the attribution panel.
+export function accountChange(summary: NetWorthDashboardSummary, row: NetWorthDashboardSummary['platforms'][number], period: Period) {
+    const monthly = period === 'month';
+    const available = monthly ? summary.month_change_available : summary.year_change_available;
+    const difference = monthly ? row.month_change_amount : row.year_change_amount;
+    const rate = monthly ? row.month_change_percent : row.year_change_percent;
+    if (available === false || difference == null || !Number.isFinite(difference)) return {delta:null, rate:null};
+    const validBase = row.value - difference > 0.001;
+    return {delta:difference, rate:validBase && rate != null && Number.isFinite(rate) ? rate : null};
+}
+
+// Pass changes only to Recharts in private mode so its tooltip and screen
+// reader output cannot display absolute balances. Drop any extra source data.
+export function historyForDisplay(points: {time:number; value:number}[], hidden: boolean) {
+    const base = hidden ? points[0]?.value ?? 0 : 0;
+    return points.map(({time, value}) => ({time, value: value - base}));
+}
+
+export function balanceLabel(value: number | null, hidden: boolean, cents = false) {
+    return hidden ? '••••' : value == null ? '—' : pounds(value, cents);
+}
 
 // Includes money moved, unlike the cash-flow-adjusted investment result.
 export function portfolioChange(period: PortfolioPerformancePeriod) {

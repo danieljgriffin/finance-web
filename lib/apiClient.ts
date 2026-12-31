@@ -55,8 +55,10 @@ export interface NetWorthDashboardSummary {
     platforms: {
         platform: string;
         value: number;
-        month_change_amount: number;
+        month_change_amount: number | null;
         month_change_percent: number | null;
+        year_change_amount?: number | null;
+        year_change_percent?: number | null;
     }[];
     portfolio_performance?: PortfolioPerformanceSummary;
 }
