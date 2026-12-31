@@ -2,15 +2,15 @@
 
 import { ChevronRight } from 'lucide-react';
 import type { NetWorthDashboardSummary } from '@/lib/apiClient';
-import { amount, balanceLabel, percent, pounds, portfolioChange, reconcile, returnNote, type Period } from '@/lib/worth';
+import { amount, percent, pounds, portfolioChange, reconcile, returnNote, type Period } from '@/lib/worth';
 import s from './Dashboard.module.css';
 
 export function tint(n: number | null) {
     return n == null || n === 0 ? s.neutral : n > 0 ? s.gain : s.loss;
 }
 
-export function Attribution({ summary, period, setPeriod, hidden }: {
-    summary: NetWorthDashboardSummary; period: Period; setPeriod: (period: Period) => void; hidden: boolean;
+export function Attribution({ summary, period, setPeriod }: {
+    summary: NetWorthDashboardSummary; period: Period; setPeriod: (period: Period) => void;
 }) {
     const { investment, other, total } = reconcile(summary, period);
     const performance = summary.portfolio_performance?.[period];
@@ -34,8 +34,8 @@ export function Attribution({ summary, period, setPeriod, hidden }: {
             <details className={s.entry}>
                 <summary><span>Investment result <ChevronRight size={14}/></span>{render(investment)}</summary>
                 {performance && change && <dl className={s.calculation}>
-                    <dt>Opening portfolio</dt><dd>{balanceLabel(performance.start_value, hidden, true)}</dd>
-                    <dt>Current portfolio</dt><dd>{balanceLabel(performance.current_value, hidden, true)}</dd>
+                    <dt>Opening portfolio</dt><dd>{balance(performance.start_value)}</dd>
+                    <dt>Current portfolio</dt><dd>{balance(performance.current_value)}</dd>
                     <dt>Balance change</dt><dd>{amount(change.delta, true)} · {percent(change.rate)}</dd>
                     <dt>Subtract deposits</dt><dd>{balance(performance.contributions)}</dd>
                     <dt>Add withdrawals</dt><dd>{balance(performance.withdrawals)}</dd>

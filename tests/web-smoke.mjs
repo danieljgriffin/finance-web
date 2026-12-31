@@ -31,6 +31,8 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
                 month_change_available:true, year_change_available:true, platform_breakdown:{Test:12450},
                 platforms:[{platform:'Test', value:12450, month_change_amount:125, month_change_percent:1.01,
                     year_change_amount:2450,year_change_percent:24.5}],
+                portfolio_performance:{month:{start_value:10000,current_value:10120,contributions:100,
+                    withdrawals:0,amount:20,percent:0.198,status:'estimated'}},
             }));
         }
         if (req.url === '/net-worth/graph-data?period=24H') {
@@ -100,6 +102,11 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
     assert.match(maskedHtml,/\+£125/);
     assert.match(maskedHtml,/\+£2,450/);
     assert.match(maskedHtml,/What changed/);
+    // The owner wants the entire expandable calculation available in this mode.
+    assert.match(maskedHtml,/Opening portfolio<\/dt><dd>£10,000\.00/);
+    assert.match(maskedHtml,/Current portfolio<\/dt><dd>£10,120\.00/);
+    assert.match(maskedHtml,/\+£20\.00/);
+    assert.match(maskedHtml,/\+£105\.00/);
     assert.deepEqual(calls.splice(0).sort(), [
         'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H',
         'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H'

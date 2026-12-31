@@ -55,7 +55,7 @@ export default function Dashboard({ initiallyHidden }: { initiallyHidden: boolea
                 <div className={s.explain}>
                     <GoalsWidget goals={goals.data ?? []} netWorth={summary.data.total_networth}
                         loading={goals.isLoading} error={goals.isError} hidden={hidden}/>
-                    <Attribution summary={summary.data} period={period} setPeriod={setPeriod} hidden={hidden}/>
+                    <Attribution summary={summary.data} period={period} setPeriod={setPeriod}/>
                 </div>
             </div>
         </div>
