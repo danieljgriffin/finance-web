@@ -26,12 +26,12 @@ export function GoalsWidget({ goals, netWorth, loading, error, hidden }: {
 
     const heading = <div className={s.heading}>
         <h2>Net worth goal</h2>
-        <Link href="/goals">Goals <ArrowUpRight size={15}/></Link>
+        <Link prefetch={false} href="/goals">Goals <ArrowUpRight size={15}/></Link>
     </div>;
     if (!goal || loading || error) return <section className={s.inset}>
         {heading}
         <p className={s.note}>{loading ? 'Loading goals…' : error ? 'Goals unavailable.' : 'No active net worth goal.'}</p>
-        {!loading && !error && <Link className={s.action} href="/goals">Set a goal</Link>}
+        {!loading && !error && <Link prefetch={false} className={s.action} href="/goals">Set a goal</Link>}
     </section>;
 
     const progress = goal.target_amount > 0 ? Math.min(Math.max(0, netWorth / goal.target_amount * 100),100) : 0;

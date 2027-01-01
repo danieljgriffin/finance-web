@@ -1,5 +1,7 @@
 'use client';
 
+import { activity, income as incomeQuery, banks as bankQuery, refreshAfterEdit, type ActivityRow as Row } from '@/lib/pageQueries';
+
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
@@ -10,15 +12,6 @@ import { accountRoute, manualBroker, type Movement, type Task } from '@/lib/trac
 import { OrderCashDialog, useOrderCash, type CashReview } from '@/components/investments/OrderCash';
 import { reportingDate } from '@/lib/portfolioMetrics';
 
-type Kind = 'pay' | Movement;
-type Row = {
-    id: number | string; kind: Kind; day: string; amount: number; note?: string | null;
-    origin?: string | null; destination?: string | null; editable: boolean;
-};
-type Banks = {
-    accounts: Array<{ name: string; archived: boolean }>;
-    history: Array<{ id: string; date: string; kind: string; from_name: string; to_name: string; amount: number }>;
-};
 type Funding = { day: string; amount: string };
 type Sheet = Task | Row;
 const money = (n: number) => n.toLocaleString('en-GB', { style: 'currency', currency: 'GBP', minimumFractionDigits: Number.isInteger(Math.round(n * 100) / 100) ? 0 : 2 });
@@ -206,9 +199,9 @@ export function Activity({ platforms }: { platforms: string[] }) {
     const [undo, setUndo] = useState<Row>();
     const [undoing, setUndoing] = useState(false);
     const today = reportingDate(), y = today.slice(0, 4), m = today.slice(0, 7);
-    const activities = useQuery({ queryKey: ['worthActivity'], queryFn: () => api.fetch<Row[]>('/cashflow/activity') });
-    const income = useQuery({ queryKey: ['worthIncome'], queryFn: () => api.getIncomeData() });
-    const accounts = useQuery({ queryKey: ['banks'], queryFn: () => api.fetch<Banks>('/banks') });
+    const activities = useQuery(activity);
+    const income = useQuery(incomeQuery);
+    const accounts = useQuery(bankQuery);
     const banks = accounts.data?.accounts.filter(a => !a.archived).map(a => a.name) ?? [];
     const cash: Row[] = (accounts.data?.history ?? []).filter(e => ['transfer', 'switch'].includes(e.kind)).map(e => ({
         kind: 'cash', day: e.date.slice(0, 10), id: e.id, amount: e.amount, origin: e.from_name, destination: e.to_name, editable: false
@@ -240,7 +233,7 @@ export function Activity({ platforms }: { platforms: string[] }) {
     const refresh = (message: string, previous?: Row, cashReview?: CashReview) => {
         setReview(cashReview);
         setSheet(null); setNotice(message); setUndo(previous);
-        void cache.invalidateQueries();
+        void refreshAfterEdit(cache);
     };
     const revert = async () => {
         if (!undo || undoing) return;

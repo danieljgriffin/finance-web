@@ -1,10 +1,11 @@
 'use client';
 
+import { banks, refreshAfterEdit } from '@/lib/pageQueries';
+
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, Bell, Check, ChevronDown, Clock3, Landmark, Settings2, Plus, X } from 'lucide-react';
-import { api } from '@/lib/apiClient';
 import {
   activeBanks as active, bankFields, bankPreview, banksChanged,
   type Bank, type BankChange as Change, type BankFields, type BankState as State,
@@ -171,7 +172,7 @@ function CashScreen() {
   const from = Number(params.get('from') ?? -1);
   const to = Number(params.get('to') ?? -1);
   const { data, isError, refetch, isFetching } = useQuery({
-    queryKey: ['banks'], queryFn: ({signal}) => api.fetch<State>('/banks', {signal}), refetchOnMount: 'always',
+    ...banks, refetchOnMount: move ? 'always' : true,
   });
   if (!data && isError) return <div role="alert">Cash is unavailable. <button type="button" onClick={() => refetch()}>Retry</button></div>;
   if (!data || (move && isFetching && !isError)) return <div className={s.shell}>Loading cash…</div>;
@@ -252,7 +253,7 @@ function CashPanel({ latest, move, from, to, reload, failed }: {
       const event = saved.history[0];
       await query.cancelQueries({queryKey:['banks']});
       query.setQueryData(['banks'], saved);
-      void query.invalidateQueries({ predicate: q => q.queryKey[0] !== 'banks' });
+      void refreshAfterEdit(query, { predicate: q => q.queryKey[0] !== 'banks' });
       close();
       // Adding a bank creates a zero-balance row. Keep unsaved typing local
       // until all balances can be saved in one request against the new revision.

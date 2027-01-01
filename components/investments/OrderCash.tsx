@@ -1,5 +1,7 @@
 'use client';
 
+import { refreshAfterEdit } from '@/lib/pageQueries';
+
 import { useRef, useState, type FormEvent } from 'react';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -61,7 +63,7 @@ function BalanceForm({initial, review, close, busy, setBusy}: {
                 platform: base.platform, revision: base.revision, expected_total: base.total, ...values,
             })});
             cache.setQueryData<OrderCash[]>(key, prev => prev?.map(r => r.platform === updated.platform ? updated : r));
-            void cache.invalidateQueries();
+            void refreshAfterEdit(cache);
             close(true);
         } catch (e) {
             if (String(e).includes('409')) {

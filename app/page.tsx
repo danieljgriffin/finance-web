@@ -1,6 +1,7 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { InitialData } from './providers';
+import { dehydrate, QueryClient } from '@tanstack/react-query';
 import Dashboard from '@/components/dashboard/Dashboard';
 import { DEFAULT_RANGE } from '@/lib/worth';
 import { sessionCookie, usesLocalAccess, validWebSession } from '@/lib/webAccess';
@@ -51,9 +52,18 @@ async function preloadDashboard() {
 export default async function Home() {
     const jar = await cookies();
     if (!validWebSession(jar.get(sessionCookie)?.value)) redirect('/sign-in');
+    // Real document loads still get private server-rendered figures. A client
+    // navigation already has the QueryClient and should only fetch the shell.
+    // Never package a balance into Next's reusable navigation prefetch.
+    const request = await headers();
+    const destination = request.get('sec-fetch-dest');
+    const documentLoad = destination ? destination === 'document' : request.get('accept')?.includes('text/html');
+    if (!documentLoad) {
+        return <Dashboard initiallyHidden={jar.get('worth-mask')?.value === '1'}/>;
+    }
     return (
-        <HydrationBoundary state={await preloadDashboard()}>
+        <InitialData state={await preloadDashboard()}>
             <Dashboard initiallyHidden={jar.get('worth-mask')?.value === '1'}/>
-        </HydrationBoundary>
+        </InitialData>
     );
 }

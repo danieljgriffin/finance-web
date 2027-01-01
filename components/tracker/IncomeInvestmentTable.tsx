@@ -1,12 +1,14 @@
 'use client';
 
+import { income, refreshAfterEdit } from '@/lib/pageQueries';
+
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import { api, IncomeData } from '@/lib/apiClient';
 import { Edit2, LoaderCircle, Save, X, Plus, Trash2 } from 'lucide-react';
 
 export default function IncomeInvestmentTable() {
-    const { data: raw, isLoading, isError } = useQuery({ queryKey: ['worthIncome'], queryFn: () => api.getIncomeData() });
+    const { data: raw, isLoading, isError } = useQuery(income);
     const data = useMemo(() => [...(raw ?? [])].sort((a, b) => a.year.localeCompare(b.year)), [raw]);
     const [isSaving, setIsSaving] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
@@ -68,7 +70,7 @@ export default function IncomeInvestmentTable() {
             await api.fetch('/cashflow/legacy-totals', {
                 method: 'PUT', body: JSON.stringify(changedRows.map(({ year, income, investment }) => ({ year, income, investment }))),
             });
-            await queryClient.invalidateQueries();
+            await refreshAfterEdit(queryClient);
             setIsEditing(false);
         } catch (error) {
             console.error("Failed to save data", error);

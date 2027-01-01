@@ -79,13 +79,14 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
         assert.ok(session.headers.get('set-cookie').includes(attr));
     }
     for (const path of ['/','/portfolio','/tracker','/cash','/goals','/tracker/plan']) {
-        const page = await call(path, {cookie});
+        const page = await call(path, {cookie, 'sec-fetch-dest':'document'});
         assert.equal(page.status, 200);
         const html = await page.text();
         assert.match(html, /class="worth-nav"/);
         assert.match(html, /action="\/api\/sign-out"/);
         assert.doesNotMatch(html, /Local preview|WorthSimulator|Axiom Wealth/i);
         assert.ok(!html.includes(serverKey) && !html.includes(password));
+        assert.ok(!html.includes(cookie.split('=')[1]), 'only the deadline may reach the client');
         if (path === '/') {
             assert.match(page.headers.get('cache-control'), /no-store/);
             assert.match(html,/£12,450/);
@@ -95,7 +96,7 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
             assert.doesNotMatch(html,/Loading your dashboard|omitThis/);
         }
     }
-    const masked = await call('/',{cookie:cookie+'; worth-mask=1','User-Agent':'WorthPhone'});
+    const masked = await call('/',{cookie:cookie+'; worth-mask=1','User-Agent':'WorthPhone', accept:'text/html'});
     const maskedHtml = await masked.text();
     assert.match(maskedHtml,/Show balances/);
     assert.doesNotMatch(maskedHtml,/£12,450|omitThis/);
@@ -111,6 +112,22 @@ test('signed web session, private proxy, WORTH phone and scoped widget', {timeou
         'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H',
         'GET /net-worth/dashboard-summary','GET /net-worth/graph-data?period=24H'
     ].sort());
+    // A cached route must never bring the old Dashboard snapshot back after
+    // a save. Exercise a browser navigation and a WebView without Fetch Metadata.
+    for (const hint of [{'sec-fetch-dest':'empty'}, {RSC:'1'}]) {
+        let shell = await call('/', {cookie, ...hint});
+        if (shell.status === 307) {
+            const target = new URL(shell.headers.get('location'), origin);
+            assert.equal(target.origin, origin);
+            assert.equal(target.pathname, '/');
+            assert.ok(target.searchParams.has('_rsc'));
+            shell = await call('/' + target.search, {cookie, ...hint});
+        }
+        assert.equal(shell.status, 200);
+        assert.doesNotMatch(await shell.text(), /"total_networth"|£12,450|omitThis/);
+        assert.equal((await call('/', hint)).status, 307);
+    }
+    assert.deepEqual(calls, [], 'no backend reads for a route-only navigation');
     const phone = await call('/portfolio', {cookie, 'User-Agent':'WorthPhone'});
     const phoneHtml = await phone.text();
     assert.match(phoneHtml, /worth:\/\/widgets/);

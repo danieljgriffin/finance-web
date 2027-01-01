@@ -1,9 +1,10 @@
 'use client';
 
+import { portfolio, banks as bankQuery, refreshAfterEdit } from '@/lib/pageQueries';
+
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, Investment } from '@/lib/apiClient';
-import type { BankState } from '@/lib/banks';
 import { splitPortfolio } from './portfolioCash';
 import { BankCashSection } from './BankCashSection';
 import { InvestmentPlatformCard } from '@/components/investments/InvestmentPlatformCard';
@@ -12,40 +13,12 @@ import { EditInvestmentModal } from '@/components/investments/EditInvestmentModa
 import { EditPlatformModal } from '@/components/investments/EditPlatformModal';
 import { AddInvestmentModal } from '@/components/investments/AddInvestmentModal';
 
-// 1. Define Backend Response Types
-interface PlatformSummary {
-    name: string;
-    total_value: number;
-    total_invested: number;
-    total_pl: number;
-    total_pl_percent: number;
-    cash_balance: number;
-    investments: Investment[];
-    color: string;
-}
-
-interface PortfolioSummary {
-    total_value: number;
-    total_invested: number;
-    total_pl: number;
-    total_pl_percent: number;
-    platforms: PlatformSummary[];
-}
-
 export default function InvestmentsPage() {
     const queryClient = useQueryClient();
 
     // The bank allocation can load independently without blocking holdings.
-    const { data, isLoading: isLoadingHoldings, isError, error, refetch } = useQuery<PortfolioSummary>({
-        queryKey: ['portfolio'],
-        queryFn: () => api.fetch<PortfolioSummary>('/holdings/portfolio'),
-        refetchInterval: 30000,
-    });
-    const banks = useQuery({
-        queryKey: ['banks'],
-        queryFn: () => api.fetch<BankState>('/banks'),
-        refetchInterval: 30000,
-    });
+    const { data, isLoading: isLoadingHoldings, isError, error, refetch } = useQuery({...portfolio, refetchInterval: 30000});
+    const banks = useQuery({...bankQuery, refetchInterval: 30000});
 
     const loaded = !!data;
     useEffect(() => {
@@ -60,10 +33,10 @@ export default function InvestmentsPage() {
     }, [loaded]);
 
     const refreshValuation = () => {
-        void queryClient.invalidateQueries({ queryKey: ['banks'] });
-        void queryClient.invalidateQueries({ queryKey: ['financePlanPlatforms'] });
-        void queryClient.invalidateQueries({ queryKey: ['portfolio'] });
-        void queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
+        void refreshAfterEdit(queryClient, {
+            predicate: query => ['banks', 'financePlanPlatforms', 'portfolio', 'dashboardSummary', 'orderCash']
+                .includes(String(query.queryKey[0])),
+        });
     };
 
     // Mutations
@@ -87,9 +60,7 @@ export default function InvestmentsPage() {
             if (oldName !== newName) await api.renamePlatform(oldName, newName);
             if (newColor) await api.updatePlatformColor(newName, newColor);
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['portfolio'] });
-        }
+        onSettled: refreshValuation
     });
 
     // Modal State

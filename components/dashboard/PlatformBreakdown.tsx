@@ -17,7 +17,7 @@ export function PlatformBreakdown({ summary, period, hidden }: {
         <section className={s.accounts}>
             <div className={s.heading}>
                 <h2>Net worth breakdown</h2>
-                <Link href="/portfolio">Portfolio <ArrowUpRight size={15} /></Link>
+                <Link prefetch={false} href="/portfolio">Portfolio <ArrowUpRight size={15} /></Link>
             </div>
             <div className={s.legend}><span>Account</span><span>Balance</span><span>This {period}</span></div>
             {summary.platforms.map(p => {
@@ -25,7 +25,7 @@ export function PlatformBreakdown({ summary, period, hidden }: {
                 const {delta, rate} = accountChange(summary, p, period);
                 const cash = p.platform.trim().toLowerCase() === 'cash';
                 return (
-                    <Link key={p.platform} href={cash ? '/cash' : '/portfolio#account-' + encodeURIComponent(p.platform)} className={s.account}>
+                    <Link prefetch={false} key={p.platform} href={cash ? '/cash' : '/portfolio#account-' + encodeURIComponent(p.platform)} className={s.account}>
                         <div className={s.platform}>
                             <span className={getPlatformColor(p.platform)} />
                             <div>

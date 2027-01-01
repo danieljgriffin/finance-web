@@ -1,5 +1,7 @@
 'use client';
 
+import { goals as goalQuery, summary as summaryQuery } from '@/lib/pageQueries';
+
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle, Edit2, Plus, Target, Trash2, Trophy, X } from 'lucide-react';
@@ -28,12 +30,8 @@ function autoTitle(amount: number, date: string) {
 
 export default function GoalsPage() {
     const queryClient = useQueryClient();
-    const {data:goals = [], isError, isLoading} = useQuery({
-        queryKey:['goals'], queryFn: () => api.getGoals(), refetchOnMount:'always',
-    });
-    const summary = useQuery({
-        queryKey:['dashboardSummary'], queryFn: () => api.getDashboardSummary(), refetchOnMount:'always',
-    });
+    const {data:goals = [], isError, isLoading} = useQuery(goalQuery);
+    const summary = useQuery(summaryQuery);
     const [tab, setTab] = useState<Status>('active');
     const [editing, setEditing] = useState<Goal | null>(null);
     const [title, setTitle] = useState('');

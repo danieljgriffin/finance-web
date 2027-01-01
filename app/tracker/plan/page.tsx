@@ -1,5 +1,7 @@
 'use client';
 
+import { plan as planQuery } from '@/lib/pageQueries';
+
 import { FormEvent, Fragment, ReactNode, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, FinancePlan, Investment, InstrumentReference, PlannedBill, PlanItem } from '@/lib/apiClient';
@@ -25,7 +27,7 @@ function platformOrder(platform: string) {
 export default function FinancePlanPage() {
     const [editing, setEditing] = useState<PlanSection | null>(null);
     const queryClient = useQueryClient();
-    const query = useQuery({ queryKey: ['financePlan'], queryFn: () => api.getFinancePlan() });
+    const query = useQuery(planQuery);
     const holdings = useQuery({
         queryKey: ['financePlanPlatforms'],
         queryFn: () => api.getHoldings(),
@@ -49,7 +51,8 @@ export default function FinancePlanPage() {
                 onRetryAccounts={holdings.isError ? () => void holdings.refetch() : undefined}
                 onCancel={() => setEditing(null)}
                 onSaved={(saved) => {
-                    queryClient.setQueryData(['financePlan'], saved);
+                    void queryClient.cancelQueries({queryKey: planQuery.queryKey});
+                    queryClient.setQueryData(planQuery.queryKey, saved);
                     setEditing(null);
                 }}
             />}

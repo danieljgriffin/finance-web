@@ -1,8 +1,9 @@
 'use client';
 
+import { goals as goalQuery, summary as summaryQuery, historyQuery } from '@/lib/pageQueries';
+
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/apiClient';
 import { NetWorthCard } from '@/components/dashboard/NetWorthCard';
 import { PlatformBreakdown } from '@/components/dashboard/PlatformBreakdown';
 import { GoalsWidget } from '@/components/dashboard/GoalsWidget';
@@ -14,7 +15,8 @@ import s from '@/components/dashboard/Dashboard.module.css';
 export default function Dashboard({ initiallyHidden }: { initiallyHidden: boolean }) {
     const [range, setRange] = useState<string>(DEFAULT_RANGE);
     const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD);
-    const [hidden, setHidden] = useState(initiallyHidden);
+    const [hidden, setHidden] = useState(() => typeof document === 'undefined' ? initiallyHidden
+        : document.cookie.split(';').some(part => part.trim() === 'worth-mask=1'));
     function toggleHidden() {
         const next = !hidden;
         // The server must know this preference before painting a balance.
@@ -24,11 +26,11 @@ export default function Dashboard({ initiallyHidden }: { initiallyHidden: boolea
         setHidden(next);
     }
     const summary = useQuery({
-        queryKey: ['dashboardSummary'], queryFn: () => api.getDashboardSummary(), refetchInterval: 30000, staleTime: 3000,
+        ...summaryQuery, refetchInterval: 30000,
     });
-    const goals = useQuery({ queryKey: ['goals'], queryFn: () => api.getGoals(), refetchInterval: 60000, refetchOnMount: 'always' });
+    const goals = useQuery({ ...goalQuery, refetchInterval: 60000 });
     const chart = useQuery({
-        queryKey: ['chart', range], queryFn: () => api.getGraphData(range), staleTime: 3000, refetchInterval: range === '24H' ? 60000 : 300000,
+        ...historyQuery(range), refetchInterval: range === '24H' ? 60000 : 300000,
     });
 
     if (!summary.data) return summary.isError ? (

@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { api, MonthlyTrackerData } from '@/lib/apiClient';
+import { portfolio, prepareActivity, refreshAfterEdit, summary, tracker } from '@/lib/pageQueries';
+import { api } from '@/lib/apiClient';
 import { MONTHS, monthlyChangePercent, reportingDate, yearlyChangePercent } from '@/lib/portfolioMetrics';
 import { Plus, Edit2, Save, X } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity } from '@/components/tracker/Activity';
 import { cn } from '@/lib/utils';
 import IncomeInvestmentTable from '@/components/tracker/IncomeInvestmentTable';
@@ -18,72 +19,33 @@ function sortPlatformNames(names: string[]) {
 }
 
 export default function TrackerPage() {
-    const [trackerData, setTrackerData] = useState<MonthlyTrackerData[] | null>(null);
-    const [customColors, setCustomColors] = useState<Record<string, string>>({});
-    const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
     const currentYear = Number(reportingDate().slice(0, 4));
     const lastEditableYear = Math.min(currentYear, 2026);
     const [selectedYear, setSelectedYear] = useState<number>(currentYear);
-    const [availableYears, setAvailableYears] = useState<number[]>([]);
-    const [currentNetWorth, setCurrentNetWorth] = useState<number | null>(null);
-    const [registeredPlatforms, setRegisteredPlatforms] = useState<string[]>([]);
     const [editing, setEditing] = useState(false);
     const [adding, setAdding] = useState(false);
     const [newYear, setNewYear] = useState('');
     const [changes, setChanges] = useState<Record<string, Record<string, string>>>({});
     const [saving, setSaving] = useState(false);
     const [problem, setProblem] = useState('');
-    const [reload, setReload] = useState(0);
     const queryClient = useQueryClient();
+    const months = useQuery(tracker);
+    const holdings = useQuery(portfolio);
+    const dashboard = useQuery(summary);
+    useEffect(() => { void prepareActivity(queryClient); }, [queryClient]);
 
-    useEffect(() => {
-        async function fetchData() {
-            try {
-                setIsLoading(true);
-                const [data, colors, summary, holdings] = await Promise.all([
-                    api.getMonthlyTracker(),
-                    api.getPlatformColors(),
-                    api.getNetWorthSummary(),
-                    api.getHoldings(),
-                ]);
-
-                setCustomColors(colors || {});
-                setRegisteredPlatforms(Object.keys(holdings || {}));
-                if (summary?.total_networth != null) {
-                    setCurrentNetWorth(summary.total_networth);
-                }
-
-                const nestedData = typeof data === 'object' && data !== null && 'data' in data
-                    ? data.data
-                    : undefined;
-
-                if (Array.isArray(data)) {
-                    setTrackerData(data);
-
-                    // Distinct years for dropdown - always include current year for "auto creation" effect
-                    const dbYears = data.map(d => d.year);
-                    // Merge DB years with current year, unique and sorted descending
-                    const distinctYears = Array.from(new Set([...dbYears, currentYear])).sort((a, b) => b - a);
-
-                    setAvailableYears(distinctYears);
-
-                    // Auto-select most recent year if not set
-                    setSelectedYear(year => distinctYears.includes(year) ? year : currentYear);
-                } else if (Array.isArray(nestedData)) {
-                    setTrackerData(nestedData as MonthlyTrackerData[]);
-                } else {
-                    setTrackerData([]);
-                }
-            } catch (err) {
-                console.error("Failed to load tracker data", err);
-                setError("Failed to load tracker data.");
-            } finally {
-                setIsLoading(false);
-            }
-        }
-        fetchData();
-    }, [currentYear, reload]);
+    const trackerData = months.data;
+    // Match Dashboard's valuation rules. The portfolio includes all registered
+    // platforms (even empty ones), their colour and the stand-alone Cash row.
+    const currentNetWorth = dashboard.data?.total_networth ?? null;
+    const registeredPlatforms = useMemo(() => holdings.data?.platforms.map(p => p.name) ?? [], [holdings.data]);
+    const customColors = useMemo(() => Object.fromEntries(
+        holdings.data?.platforms.map(p => [p.name, p.color]) ?? []
+    ), [holdings.data]);
+    const availableYears = useMemo(() => {
+        const years = trackerData?.map(row => row.year) ?? [];
+        return Array.from(new Set([...years, currentYear])).sort((a,b) => b-a);
+    }, [trackerData, currentYear]);
 
     // Process data for the selected year
     const yearData = useMemo(() => {
@@ -165,19 +127,18 @@ export default function TrackerPage() {
             setProblem('');
             setNewYear('');
             setChanges({});
-            setReload(v => v + 1);
-            void queryClient.invalidateQueries();
+            void refreshAfterEdit(queryClient);
         } catch {
             setProblem('Could not save. Use non-negative balances in pounds and pence.');
         } finally { setSaving(false); }
     };
 
-    if (isLoading) {
-        return <div className="p-8 text-center text-slate-400 animate-pulse">Loading tracker data...</div>;
-    }
-
-    if (error) {
-        return <div className="p-8 text-center text-red-500">{error}</div>;
+    if (!trackerData || !holdings.data) {
+        if (months.isError || holdings.isError) {
+            return <div role="alert" className="p-8 text-center">Couldn’t load Tracker. <button className="underline"
+                onClick={() => { void months.refetch(); void holdings.refetch(); }}>Try again</button></div>;
+        }
+        return <div role="status" className="p-8 text-center text-slate-400 animate-pulse">Loading tracker data…</div>;
     }
 
     // Colors for platform rows dots - use custom or preset hash
@@ -199,6 +160,8 @@ export default function TrackerPage() {
 
     return (
         <div className="space-y-5 min-w-0 max-w-full">
+            {(months.isError || holdings.isError || dashboard.isError) &&
+                <p role="status">Refresh failed. Some Tracker figures may be unavailable or out of date.</p>}
             <Activity platforms={activityPlatforms} />
             {/* Header */}
             <div id="yearly" className="flex flex-wrap justify-between items-center gap-3 pt-3">

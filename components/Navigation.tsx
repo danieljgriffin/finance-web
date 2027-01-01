@@ -1,5 +1,7 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
+import { initialReads, prepareDestination } from '@/lib/pageQueries';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
@@ -14,6 +16,66 @@ const sections = [
     {label:'Finance plan', short:'Plan', href:'/tracker/plan', icon:BookOpenText},
 ];
 
+// Next's default prefetch skips the dynamic page payload. Use the same
+// full mode as Link prefetch={true}, including on native-only navigation.
+const fullRoute = {kind: 'full'} as Parameters<ReturnType<typeof useRouter>['prefetch']>[1];
+
+function allowBackgroundReads() {
+    const connection = (navigator as Navigator & {connection?: {saveData?: boolean; effectiveType?: string}}).connection;
+    return !connection?.saveData && !connection?.effectiveType?.includes('2g');
+}
+
+// WorthPhone hides the web links. Warm the same routes for both navigation
+// methods, only in an authenticated, visible tab. No repeating data sweep.
+function usePreparePages(path: string) {
+    const client = useQueryClient();
+    const router = useRouter();
+    const signedIn = path !== '/sign-in';
+    const startingPath = useRef(path);
+    useEffect(() => {
+        if (!signedIn || !allowBackgroundReads()) return;
+
+        const queue = initialReads(client, startingPath.current);
+        let running = 0;
+        let disposed = false;
+        let prepared = false;
+        function prepare() {
+            if (disposed || document.hidden || !navigator.onLine) return;
+            if (!prepared) {
+                prepared = true;
+                sections.forEach(({href}) => {
+                    if (href !== location.pathname) router.prefetch(href, fullRoute);
+                });
+            }
+            while (running < 2 && queue.length) {
+                const read = queue.shift()!;
+                running++;
+                void read().finally(() => { running--; prepare(); });
+            }
+        }
+        // Leave startup, including the chart and first paint, in front.
+        const timer = window.setTimeout(prepare, 180);
+        document.addEventListener('visibilitychange', prepare);
+        window.addEventListener('online', prepare);
+        return () => {
+            disposed = true;
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', prepare);
+            window.removeEventListener('online', prepare);
+        };
+    }, [client, router, signedIn]);
+
+    // Keep the route just left available too, especially the Dashboard. The
+    // server sends no financial data with internal route transitions.
+    const previous = useRef(path);
+    useEffect(() => {
+        const last = previous.current;
+        previous.current = path;
+        if (last !== path && signedIn && !document.hidden && navigator.onLine &&
+            allowBackgroundReads() && sections.some(s => s.href === last)) router.prefetch(last, fullRoute);
+    }, [path, router, signedIn]);
+}
+
 type PhoneWindow = Window & {
     webkit?: {messageHandlers?: {worth?: {postMessage: (event: {path: string; modal: boolean}) => void}}};
     worthNavigate?: (path: string) => void;
@@ -23,6 +85,7 @@ type PhoneWindow = Window & {
 // display state only, never credentials, amounts, or arbitrary destinations.
 function usePhoneBar(phone: boolean, path: string) {
     const router = useRouter();
+    const client = useQueryClient();
     useEffect(() => {
         if (!phone) return;
         const page = window as PhoneWindow;
@@ -39,18 +102,20 @@ function usePhoneBar(phone: boolean, path: string) {
         page.worthNavigate = (next) => {
             if (lastModal || path === '/sign-in' || !sections.some(s => s.href === next)) return;
             if (path === next) window.scrollTo({top:0});
-            else router.push(next);
+            else { prepareDestination(client, next); router.push(next); }
         };
         send();
         const watch = new MutationObserver(send);
         watch.observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['open','role','hidden','aria-modal']});
         return () => { watch.disconnect(); delete page.worthNavigate; };
-    }, [path, phone, router]);
+    }, [client, path, phone, router]);
 }
 
 export function Navigation({phone, showSignOut}:{phone: boolean; showSignOut: boolean}) {
     const path = usePathname();
+    const client = useQueryClient();
     usePhoneBar(phone, path);
+    usePreparePages(path);
     const nav = useRef<HTMLElement>(null);
     useEffect(() => {
         const bar = nav.current;
@@ -71,7 +136,7 @@ export function Navigation({phone, showSignOut}:{phone: boolean; showSignOut: bo
     if (path === '/sign-in') return null;
     return <header className="worth-head">
       <div className="worth-bar">
-        <Link className="worth-name" aria-label="WORTH home" href="/">
+        <Link prefetch={false} onNavigate={() => prepareDestination(client, '/')} className="worth-name"  aria-label="WORTH home" href="/">
           <svg viewBox="0 0 36 36" aria-hidden="true" width="34" height="34">
             <defs><linearGradient id="worth-arc" x2=".8" y2="1"><stop stopColor="#b9eaff"/><stop offset=".43" stopColor="#78baff"/><stop offset="1" stopColor="#347afe"/></linearGradient></defs>
             <path d="M7 28A14.5 14.5 0 1 1 30.1 26" fill="none" stroke="url(#worth-arc)" strokeWidth="4.4"/>
@@ -82,7 +147,8 @@ export function Navigation({phone, showSignOut}:{phone: boolean; showSignOut: bo
         </Link>
         {!phone && <nav className="worth-nav" ref={nav} aria-label="Main">
             {sections.map(({href, label, short, icon: Icon}) => (
-                <Link key={href} href={href} aria-label={label} aria-current={path === href ? 'page' : undefined}>
+                <Link key={href} href={href} prefetch={false} onNavigate={() => prepareDestination(client, href)}
+                    aria-label={label} aria-current={path === href ? 'page' : undefined}>
                    <Icon aria-hidden="true" size={19} strokeWidth={1.8} />
                    <span className="nav-long">{label}</span><span className="nav-short">{short ?? label}</span>
                 </Link>
